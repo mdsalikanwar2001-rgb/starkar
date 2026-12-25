@@ -26,5 +26,12 @@
   <body class="bg-[#F8F7F4] dark:bg-[#09090B] text-neutral-900 dark:text-neutral-100 antialiased selection:bg-[#C9A24B]/30 selection:text-[#E7C97A]">
     <div id="root"></div>
     <script type="module" src="./src/main.tsx"></script>
+    <script>
+      if ('serviceWorker' in navigator) {
+        window.addEventListener('load', () => {
+          navigator.serviceWorker.register('/starkar/sw.js', { scope: '/starkar/' }).catch(() => {});
+        });
+      }
+    </script>
   </body>
 </html>

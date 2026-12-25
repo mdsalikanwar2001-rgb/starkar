@@ -4,14 +4,10 @@ import './index.css';
 
 createRoot(document.getElementById('root')!).render(<App />);
 
-if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    const isStarkarSubpath = window.location.pathname.startsWith('/starkar');
-    const swUrl = isStarkarSubpath ? '/starkar/sw.js' : './sw.js';
-    const swScope = isStarkarSubpath ? '/starkar/' : './';
-
     navigator.serviceWorker
-      .register(swUrl, { scope: swScope })
+      .register('/starkar/sw.js', { scope: '/starkar/' })
       .then((registration) => {
         registration.addEventListener('updatefound', () => {
           const newWorker = registration.installing;
@@ -22,15 +18,7 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
             }
           });
         });
-
-        window.setInterval(() => {
-          if (navigator.onLine) {
-            void registration.update();
-          }
-        }, 30 * 60 * 1000);
       })
-      .catch((err) => {
-        console.warn('STARKAR Service Worker registration skipped:', err);
-      });
+      .catch(() => {});
   });
 }

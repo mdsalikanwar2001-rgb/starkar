@@ -63,6 +63,15 @@ function handleAiError(res: express.Response, err: unknown) {
   return res.status(502).json({ error: message });
 }
 
+app.get(['/sw.js', '/starkar/sw.js'], (_req, res) => {
+  res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+  res.setHeader('Service-Worker-Allowed', '/');
+  res.setHeader('Cache-Control', 'no-cache');
+  const distSw = path.resolve(__dirname, 'dist', 'sw.js');
+  const pubSw = path.resolve(__dirname, 'public', 'sw.js');
+  res.sendFile(process.env.NODE_ENV === 'production' ? distSw : pubSw);
+});
+
 app.get('/version.json', (_req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   res.setHeader('Pragma', 'no-cache');
