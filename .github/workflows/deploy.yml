@@ -24,25 +24,17 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 22
-
-      - name: Install dependencies
-        run: |
-          if [ -f package-lock.json ]; then
-            npm ci --legacy-peer-deps || npm install --legacy-peer-deps --no-audit --no-fund
-          else
-            npm install --legacy-peer-deps --no-audit --no-fund
-          fi
-
-      - name: Build STARKAR for GitHub Pages
-        env:
-          VITE_BASE_PATH: /starkar/
-        run: npm run build
+          node-version: 20
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
 
-      - name: Upload Pages artifact
+      - name: Install dependencies and build
+        env:
+          VITE_BASE_PATH: /starkar/
+        run: npm ci && npm run build
+
+      - name: Upload dist folder
         uses: actions/upload-pages-artifact@v3
         with:
           path: ./dist
