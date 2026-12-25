@@ -7,7 +7,6 @@ import {
   EyeOff,
   Mail,
   Moon,
-  Phone,
   QrCode,
   ShieldCheck,
   Sun,
@@ -17,7 +16,7 @@ import { compressImageFile, sanitizeUsername } from '../lib/media';
 import { useAuth } from '../contexts/AuthContext';
 import { BrandLogo, GoldenStarSvg } from './BrandMark';
 
-type AuthMode = 'welcome' | 'login' | 'signup' | 'forgot' | 'phone';
+type AuthMode = 'welcome' | 'login' | 'signup' | 'forgot';
 
 export function AuthFlow() {
   const {
@@ -28,8 +27,6 @@ export function AuthFlow() {
     signInWithGoogleRedirect,
     signInWithEmail,
     signUpWithEmail,
-    sendPhoneOtp,
-    confirmPhoneOtp,
     sendResetEmail,
     completeProfileSetup,
     theme,
@@ -48,13 +45,6 @@ export function AuthFlow() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [displayName, setDisplayName] = useState('');
-  const [phoneInput, setPhoneInput] = useState('+91');
-  const [phoneIntent, setPhoneIntent] = useState<'login' | 'signup'>('login');
-  const [phoneMethod, setPhoneMethod] = useState<'password' | 'otp'>('password');
-  const [phoneFullName, setPhoneFullName] = useState('');
-  const [phonePassword, setPhonePassword] = useState('');
-  const [otpInput, setOtpInput] = useState('');
-  const [otpSent, setOtpSent] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -96,10 +86,32 @@ export function AuthFlow() {
     }
     if (msg.includes('auth/popup-blocked') || msg.includes('auth/popup-closed-by-user')) {
       setShowRedirectOption(true);
-      return 'error';
+      return 'Sign-in popup was closed or blocked. Please try again or use Redirect Sign-In.';
     }
     setShowRedirectOption(false);
-    return 'error';
+    if (msg.includes('auth/operation-not-allowed')) {
+      return 'Email sign-in is not available right now. Please use Continue with Google.';
+    }
+    if (
+      msg.includes('auth/invalid-credential') ||
+      msg.includes('auth/wrong-password') ||
+      msg.includes('auth/user-not-found')
+    ) {
+      return 'Invalid email or password.';
+    }
+    if (msg.includes('auth/email-already-in-use')) {
+      return 'This email is already registered. Please sign in instead.';
+    }
+    if (msg.includes('auth/weak-password')) {
+      return 'Password must be at least 6 characters.';
+    }
+    if (msg.includes('auth/invalid-email')) {
+      return 'Please enter a valid email address.';
+    }
+    if (msg.includes('auth/too-many-requests')) {
+      return 'Too many attempts. Please wait a moment and try again.';
+    }
+    return 'Unable to sign in right now. Please try Continue with Google.';
   };
 
   const handleGoogle = async () => {
@@ -134,77 +146,16 @@ export function AuthFlow() {
     setNotice('');
     setBusy(true);
     try {
-      const rawIdentifier = email.trim();
-      const digitsOnly = rawIdentifier.replace(/[^\d]/g, '');
-      const isMobileNumber = !rawIdentifier.includes('@') && digitsOnly.length >= 8;
-      const authIdentifier = isMobileNumber ? `${digitsOnly}@phone.starkar.app` : rawIdentifier;
-
+      const cleanEmail = email.trim();
       if (mode === 'login') {
-        await signInWithEmail(authIdentifier, password);
+        await signInWithEmail(cleanEmail, password);
       } else if (mode === 'signup') {
-        if (isMobileNumber) {
-          try {
-            window.sessionStorage.setItem('starkar_pending_name', displayName.trim());
-          } catch {
-            // ignore storage errors
-          }
-        }
-        await signUpWithEmail(authIdentifier, password, displayName);
+        await signUpWithEmail(cleanEmail, password, displayName);
       } else if (mode === 'forgot') {
-        await sendResetEmail(authIdentifier);
+        await sendResetEmail(cleanEmail);
         setNotice('Password reset link aapke email par bhej diya gaya hai.');
       }
     } catch (err) {
-      setError(formatAuthError(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handlePhoneSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    setNotice('');
-    setBusy(true);
-    try {
-      const digitsOnly = phoneInput.replace(/[^\d]/g, '');
-      if (phoneMethod === 'password') {
-        if (digitsOnly.length < 8) {
-          setError('error');
-          return;
-        }
-        const authEmail = `${digitsOnly}@phone.starkar.app`;
-        if (phoneIntent === 'signup') {
-          if (phoneFullName.trim()) {
-            try {
-              window.sessionStorage.setItem('starkar_pending_name', phoneFullName.trim());
-            } catch {
-              // Ignore storage errors
-            }
-          }
-          await signUpWithEmail(authEmail, phonePassword, phoneFullName);
-        } else {
-          await signInWithEmail(authEmail, phonePassword);
-        }
-        return;
-      }
-
-      if (!otpSent) {
-        if (phoneIntent === 'signup' && phoneFullName.trim()) {
-          try {
-            window.sessionStorage.setItem('starkar_pending_name', phoneFullName.trim());
-          } catch {
-            // Ignore storage errors
-          }
-        }
-        await sendPhoneOtp(phoneInput, 'starkar-recaptcha');
-        setOtpSent(true);
-        setNotice('OTP aapke mobile number par bhej diya gaya hai.');
-      } else {
-        await confirmPhoneOtp(otpInput);
-      }
-    } catch (err) {
-      console.warn('Phone auth error:', err);
       setError(formatAuthError(err));
     } finally {
       setBusy(false);
@@ -513,16 +464,12 @@ export function AuthFlow() {
               {mode === 'login' && 'Welcome Back'}
               {mode === 'signup' && 'Create Your Account'}
               {mode === 'forgot' && 'Recover Access'}
-              {mode === 'phone' && (phoneIntent === 'signup' ? 'Create Account with Mobile' : 'Sign In with Mobile')}
             </h2>
             <p className="text-sm text-neutral-500 dark:text-neutral-400">
-              {mode === 'welcome' && 'Join STARKAR with Google, Mobile No., or Email.'}
+              {mode === 'welcome' && 'Join STARKAR with Google or Email.'}
               {mode === 'login' && 'Enter your email and password to continue.'}
-              {mode === 'signup' && 'Create your account with Gmail/Email and customize your profile next.'}
+              {mode === 'signup' && 'Create your account with Email and customize your profile next.'}
               {mode === 'forgot' && 'Enter your registered email to receive a password reset link.'}
-              {mode === 'phone' && (phoneIntent === 'signup'
-                ? 'Enter your name and mobile number with country code to receive an OTP.'
-                : 'Enter your mobile number with country code to receive an OTP.')}
             </p>
           </div>
 
@@ -568,34 +515,8 @@ export function AuthFlow() {
           {mode === 'welcome' && (
             <div className="space-y-2.5">
               <button
-                onClick={() => {
-                  setError('');
-                  setNotice('');
-                  setOtpSent(false);
-                  setPhoneIntent('login');
-                  setMode('phone');
-                }}
+                onClick={() => { setError(''); setNotice(''); setMode('login'); }}
                 className="w-full h-11 rounded-xl border border-[#C9A24B]/50 text-sm font-medium flex items-center justify-center gap-2 hover:bg-[#C9A24B]/10 transition-colors"
-              >
-                <Phone className="w-4 h-4 text-[#C9A24B]" />
-                Sign in with Mobile No.
-              </button>
-              <button
-                onClick={() => {
-                  setError('');
-                  setNotice('');
-                  setOtpSent(false);
-                  setPhoneIntent('signup');
-                  setMode('phone');
-                }}
-                className="w-full h-11 rounded-xl border border-neutral-300 dark:border-neutral-700 text-sm font-medium flex items-center justify-center gap-2 hover:border-[#C9A24B] transition-colors"
-              >
-                <Phone className="w-4 h-4 text-[#C9A24B]" />
-                Create Account with Mobile No.
-              </button>
-              <button
-                onClick={() => { setError(''); setMode('login'); }}
-                className="w-full h-11 rounded-xl border border-neutral-200 dark:border-neutral-800 text-sm font-medium flex items-center justify-center gap-2 hover:border-[#C9A24B] transition-colors"
               >
                 <Mail className="w-4 h-4 text-[#C9A24B]" />
                 {t('signInEmail')}
@@ -634,14 +555,14 @@ export function AuthFlow() {
               )}
               <div>
                 <label className="block text-xs font-medium text-neutral-500 mb-1.5">
-                  {mode === 'forgot' ? 'Email Address' : 'Email Address / Mobile Number'}
+                  Email Address
                 </label>
                 <input
-                  type={mode === 'forgot' ? 'email' : 'text'}
+                  type="email"
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder={mode === 'forgot' ? 'you@domain.com' : 'you@domain.com / mobile Number'}
+                  placeholder="you@domain.com"
                   className="w-full h-11 px-3.5 rounded-lg bg-neutral-50 dark:bg-[#16161B] border border-neutral-200 dark:border-neutral-800 text-sm focus:outline-none focus:border-[#C9A24B]"
                 />
               </div>
@@ -692,145 +613,6 @@ export function AuthFlow() {
                     Back to Sign In
                   </button>
                 )}
-              </div>
-            </form>
-          )}
-
-          {mode === 'phone' && (
-            <form onSubmit={handlePhoneSubmit} className="space-y-4">
-              {!otpSent && (
-                <div className="grid grid-cols-2 p-1 rounded-xl bg-neutral-100 dark:bg-[#16161B] border border-neutral-200 dark:border-neutral-800">
-                  <button
-                    type="button"
-                    onClick={() => { setPhoneMethod('password'); setError(''); setNotice(''); }}
-                    className={`h-9 rounded-lg text-xs font-semibold transition-colors ${
-                      phoneMethod === 'password'
-                        ? 'bg-white dark:bg-[#0D0D10] text-neutral-900 dark:text-[#E7C97A] shadow-sm'
-                        : 'text-neutral-500'
-                    }`}
-                  >
-                    Password
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { setPhoneMethod('otp'); setError(''); setNotice(''); }}
-                    className={`h-9 rounded-lg text-xs font-semibold transition-colors ${
-                      phoneMethod === 'otp'
-                        ? 'bg-white dark:bg-[#0D0D10] text-neutral-900 dark:text-[#E7C97A] shadow-sm'
-                        : 'text-neutral-500'
-                    }`}
-                  >
-                    SMS OTP
-                  </button>
-                </div>
-              )}
-
-              {phoneIntent === 'signup' && !otpSent && (
-                <div>
-                  <label className="block text-xs font-medium text-neutral-500 mb-1.5">Full Name (Optional)</label>
-                  <input
-                    type="text"
-                    value={phoneFullName}
-                    onChange={(e) => setPhoneFullName(e.target.value)}
-                    placeholder="Your Name"
-                    maxLength={60}
-                    className="w-full h-11 px-3.5 rounded-lg bg-neutral-50 dark:bg-[#16161B] border border-neutral-200 dark:border-neutral-800 text-sm focus:outline-none focus:border-[#C9A24B]"
-                  />
-                </div>
-              )}
-              <div>
-                <label className="block text-xs font-medium text-neutral-500 mb-1.5">Mobile Number</label>
-                <input
-                  type="tel"
-                  required
-                  disabled={otpSent}
-                  value={phoneInput}
-                  onChange={(e) => setPhoneInput(e.target.value)}
-                  placeholder="+919876543210"
-                  className="w-full h-11 px-3.5 rounded-lg bg-neutral-50 dark:bg-[#16161B] border border-neutral-200 dark:border-neutral-800 text-sm focus:outline-none focus:border-[#C9A24B] disabled:opacity-60"
-                />
-              </div>
-
-              {phoneMethod === 'password' && (
-                <div>
-                  <label className="block text-xs font-medium text-neutral-500 mb-1.5">Password</label>
-                  <div className="relative">
-                    <input
-                      type={showPassword ? 'text' : 'password'}
-                      required
-                      minLength={6}
-                      value={phonePassword}
-                      onChange={(e) => setPhonePassword(e.target.value)}
-                      placeholder="Minimum 6 characters"
-                      className="w-full h-11 pl-3.5 pr-10 rounded-lg bg-neutral-50 dark:bg-[#16161B] border border-neutral-200 dark:border-neutral-800 text-sm focus:outline-none focus:border-[#C9A24B]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword(!showPassword)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-200"
-                    >
-                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {phoneMethod === 'otp' && otpSent && (
-                <div>
-                  <label className="block text-xs font-medium text-neutral-500 mb-1.5">Enter OTP Code</label>
-                  <input
-                    type="text"
-                    required
-                    value={otpInput}
-                    onChange={(e) => setOtpInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                    placeholder="6-digit OTP"
-                    className="w-full h-11 px-3.5 rounded-lg bg-neutral-50 dark:bg-[#16161B] border border-neutral-200 dark:border-neutral-800 text-sm tracking-[0.25em] font-mono focus:outline-none focus:border-[#C9A24B]"
-                  />
-                </div>
-              )}
-
-              {phoneMethod === 'otp' && <div id="starkar-recaptcha" />}
-
-              <button
-                type="submit"
-                disabled={busy}
-                className="w-full h-11 rounded-xl bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 font-semibold text-sm hover:opacity-90 disabled:opacity-60 transition-opacity"
-              >
-                {busy
-                  ? 'Please wait...'
-                  : phoneMethod === 'password'
-                  ? phoneIntent === 'signup'
-                    ? 'Create Account'
-                    : 'Sign In'
-                  : otpSent
-                  ? 'Verify OTP & Continue'
-                  : 'Send OTP'}
-              </button>
-              <div className="flex items-center justify-between text-xs pt-1">
-                {otpSent ? (
-                  <button
-                    type="button"
-                    onClick={() => { setOtpSent(false); setOtpInput(''); setError(''); setNotice(''); }}
-                    className="text-neutral-500 hover:text-[#C9A24B]"
-                  >
-                    Change number
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => { setError(''); setMode('signup'); }}
-                    className="text-neutral-500 hover:text-[#C9A24B]"
-                  >
-                    Use Email instead
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => { setError(''); setNotice(''); setOtpSent(false); setMode('welcome'); }}
-                  className="text-[#C9A24B] font-medium"
-                >
-                  Back to options
-                </button>
               </div>
             </form>
           )}
