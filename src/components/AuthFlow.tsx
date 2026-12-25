@@ -21,9 +21,12 @@ type AuthMode = 'welcome' | 'login' | 'signup' | 'forgot';
 export function AuthFlow() {
   const {
     authReady,
+    authError,
+    clearAuthError,
     firebaseUser,
     needsProfileSetup,
     signInWithGoogle,
+    signInWithGooglePopup,
     signInWithGoogleRedirect,
     signInWithEmail,
     signUpWithEmail,
@@ -48,7 +51,7 @@ export function AuthFlow() {
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [showRedirectOption, setShowRedirectOption] = useState(false);
+  const [googleFallback, setGoogleFallback] = useState<'none' | 'redirect' | 'popup'>('none');
   const [notice, setNotice] = useState('');
 
   // Profile setup fields
@@ -79,49 +82,142 @@ export function AuthFlow() {
     }
   }, [needsProfileSetup, firebaseUser]);
 
-  const formatAuthError = (err: unknown): string => {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (msg.includes('auth/cancelled-popup-request')) {
+  const formatAuthError = (
+    err: unknown,
+    provider: 'google' | 'email' = 'google',
+  ): string => {
+    const firebaseErr = err as { code?: string; message?: string } | null;
+    const code = typeof firebaseErr?.code === 'string' ? firebaseErr.code : '';
+    const rawMsg =
+      err instanceof Error ? err.message : typeof firebaseErr?.message === 'string' ? firebaseErr.message : String(err);
+
+    console.error(`[STARKAR Auth Error - ${provider}]`, {
+      code,
+      message: rawMsg,
+      domain: typeof window !== 'undefined' ? window.location.hostname : '',
+      error: err,
+    });
+
+    if (code === 'auth/cancelled-popup-request' || rawMsg.includes('auth/cancelled-popup-request')) {
       return '';
     }
-    if (msg.includes('auth/popup-blocked') || msg.includes('auth/popup-closed-by-user')) {
-      setShowRedirectOption(true);
-      return 'Sign-in popup was closed or blocked. Please try again or use Redirect Sign-In.';
-    }
-    setShowRedirectOption(false);
-    if (msg.includes('auth/operation-not-allowed')) {
-      return 'Email sign-in is not available right now. Please use Continue with Google.';
+    if (
+      code === 'auth/popup-blocked' ||
+      code === 'auth/popup-closed-by-user' ||
+      rawMsg.includes('auth/popup-blocked') ||
+      rawMsg.includes('auth/popup-closed-by-user')
+    ) {
+      setGoogleFallback('redirect');
+      return `Sign-in popup was closed or blocked. Try Redirect Sign-In instead. (${code || 'popup-closed'})`;
     }
     if (
-      msg.includes('auth/invalid-credential') ||
-      msg.includes('auth/wrong-password') ||
-      msg.includes('auth/user-not-found')
+      code === 'auth/unauthorized-domain' ||
+      rawMsg.includes('auth/unauthorized-domain')
     ) {
+      setGoogleFallback('none');
+      const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+      return `Domain "${host}" is not authorized in Firebase Authentication. (${code || 'auth/unauthorized-domain'})`;
+    }
+    if (
+      code === 'auth/operation-not-allowed' ||
+      rawMsg.includes('auth/operation-not-allowed')
+    ) {
+      setGoogleFallback('none');
+      if (provider === 'google') {
+        return `Google Sign-In is disabled in Firebase Console. Enable it under Authentication → Sign-in method → Google. (${code || 'auth/operation-not-allowed'})`;
+      }
+      return `Email/Password sign-in is disabled in Firebase Console. (${code || 'auth/operation-not-allowed'})`;
+    }
+    if (
+      code === 'auth/account-exists-with-different-credential' ||
+      rawMsg.includes('auth/account-exists-with-different-credential')
+    ) {
+      setGoogleFallback('none');
+      return `An account already exists with this email using a different sign-in method. (${code || 'auth/account-exists-with-different-credential'})`;
+    }
+    if (
+      code === 'auth/network-request-failed' ||
+      rawMsg.includes('auth/network-request-failed')
+    ) {
+      setGoogleFallback(provider === 'google' ? 'popup' : 'none');
+      return `Network error while contacting Google Sign-In. Check your internet connection and retry. (${code || 'auth/network-request-failed'})`;
+    }
+    if (
+      code === 'auth/web-storage-unsupported' ||
+      rawMsg.includes('auth/web-storage-unsupported')
+    ) {
+      setGoogleFallback('popup');
+      return `Browser storage is blocked. Allow cookies/storage or try Popup Sign-In. (${code || 'auth/web-storage-unsupported'})`;
+    }
+    if (
+      code === 'auth/invalid-api-key' ||
+      rawMsg.includes('auth/invalid-api-key')
+    ) {
+      setGoogleFallback('none');
+      return `Invalid Firebase API key configuration. (${code || 'auth/invalid-api-key'})`;
+    }
+    if (
+      code === 'auth/invalid-credential' ||
+      code === 'auth/wrong-password' ||
+      code === 'auth/user-not-found' ||
+      rawMsg.includes('auth/invalid-credential') ||
+      rawMsg.includes('auth/wrong-password') ||
+      rawMsg.includes('auth/user-not-found')
+    ) {
+      setGoogleFallback('none');
       return 'Invalid email or password.';
     }
-    if (msg.includes('auth/email-already-in-use')) {
+    if (code === 'auth/email-already-in-use' || rawMsg.includes('auth/email-already-in-use')) {
+      setGoogleFallback('none');
       return 'This email is already registered. Please sign in instead.';
     }
-    if (msg.includes('auth/weak-password')) {
+    if (code === 'auth/weak-password' || rawMsg.includes('auth/weak-password')) {
+      setGoogleFallback('none');
       return 'Password must be at least 6 characters.';
     }
-    if (msg.includes('auth/invalid-email')) {
+    if (code === 'auth/invalid-email' || rawMsg.includes('auth/invalid-email')) {
+      setGoogleFallback('none');
       return 'Please enter a valid email address.';
     }
-    if (msg.includes('auth/too-many-requests')) {
+    if (code === 'auth/too-many-requests' || rawMsg.includes('auth/too-many-requests')) {
+      setGoogleFallback('none');
       return 'Too many attempts. Please wait a moment and try again.';
     }
-    return 'Unable to sign in right now. Please try Continue with Google.';
+    setGoogleFallback(provider === 'google' ? 'popup' : 'none');
+    return code ? `${rawMsg} (${code})` : rawMsg || 'Sign-in failed. Check browser console for details.';
   };
+
+  useEffect(() => {
+    if (authError) {
+      const formatted = formatAuthError(authError, 'google');
+      if (formatted) setError(formatted);
+      clearAuthError();
+    }
+  }, [authError]);
 
   const handleGoogle = async () => {
     setError('');
     setNotice('');
+    setGoogleFallback('none');
     setBusy(true);
     try {
       await signInWithGoogle();
     } catch (err) {
-      setError(formatAuthError(err));
+      setError(formatAuthError(err, 'google'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleGooglePopup = async () => {
+    setError('');
+    setNotice('');
+    setGoogleFallback('none');
+    setBusy(true);
+    try {
+      await signInWithGooglePopup();
+    } catch (err) {
+      setError(formatAuthError(err, 'google'));
     } finally {
       setBusy(false);
     }
@@ -129,13 +225,14 @@ export function AuthFlow() {
 
   const handleGoogleRedirect = async () => {
     setError('');
+    setGoogleFallback('none');
     setNotice('Redirecting to Google Sign-In...');
     setBusy(true);
     try {
       await signInWithGoogleRedirect();
     } catch (err) {
       setNotice('');
-      setError(formatAuthError(err));
+      setError(formatAuthError(err, 'google'));
       setBusy(false);
     }
   };
@@ -156,7 +253,7 @@ export function AuthFlow() {
         setNotice('Password reset link aapke email par bhej diya gaya hai.');
       }
     } catch (err) {
-      setError(formatAuthError(err));
+      setError(formatAuthError(err, 'email'));
     } finally {
       setBusy(false);
     }
@@ -476,7 +573,7 @@ export function AuthFlow() {
           {error && (
             <div className="mb-5 text-xs text-red-600 dark:text-red-400 bg-red-500/10 border border-red-500/25 rounded-lg p-3.5 leading-relaxed space-y-2.5">
               <p>{error}</p>
-              {showRedirectOption && (
+              {googleFallback === 'redirect' && (
                 <button
                   type="button"
                   onClick={handleGoogleRedirect}
@@ -484,6 +581,17 @@ export function AuthFlow() {
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#C9A24B] text-[#09090B] text-[11px] font-semibold hover:opacity-90"
                 >
                   Try Redirect Sign-In
+                  <ArrowRight className="w-3 h-3" />
+                </button>
+              )}
+              {googleFallback === 'popup' && (
+                <button
+                  type="button"
+                  onClick={handleGooglePopup}
+                  disabled={busy}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#C9A24B] text-[#09090B] text-[11px] font-semibold hover:opacity-90"
+                >
+                  Try Popup Sign-In
                   <ArrowRight className="w-3 h-3" />
                 </button>
               )}

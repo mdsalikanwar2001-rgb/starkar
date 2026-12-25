@@ -50,6 +50,8 @@ interface AuthContextValue {
   profile: PublicProfile | null;
   privateData: UserPrivate | null;
   authReady: boolean;
+  authError: unknown | null;
+  clearAuthError: () => void;
   needsProfileSetup: boolean;
   isAdmin: boolean;
   adminRole: AdminRoleName | null;
@@ -59,6 +61,7 @@ interface AuthContextValue {
   setTheme: (theme: AppTheme) => void;
   setLanguage: (lang: AppLanguage) => void;
   signInWithGoogle: () => Promise<void>;
+  signInWithGooglePopup: () => Promise<void>;
   signInWithGoogleRedirect: () => Promise<void>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
   signUpWithEmail: (email: string, password: string, displayName: string) => Promise<void>;
@@ -82,11 +85,29 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+function shouldUseRedirectAuth(): boolean {
+  if (typeof window === 'undefined') return false;
+  // Inside cross-origin iframes (such as AI Studio preview), popup is required.
+  try {
+    if (window.self !== window.top) return false;
+  } catch {
+    return false;
+  }
+  const isStandalone =
+    window.matchMedia?.('(display-mode: standalone)').matches ||
+    (window.navigator as { standalone?: boolean }).standalone === true;
+  const ua = window.navigator.userAgent || '';
+  const isMobileOrWebView =
+    /\bwv\b/i.test(ua) || /(android|iphone|ipad|ipod|mobile)/i.test(ua);
+  return isStandalone || isMobileOrWebView;
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<PublicProfile | null>(null);
   const [privateData, setPrivateData] = useState<UserPrivate | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [authError, setAuthError] = useState<unknown | null>(null);
   const [profileLoaded, setProfileLoaded] = useState(false);
   const [adminRole, setAdminRole] = useState<AdminRoleName | null>(null);
   const [theme, setThemeState] = useState<AppTheme>('dark');
@@ -97,10 +118,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     void testConnection();
-    // Complete pending redirect sign-in if the user used the mobile redirect fallback
-    getRedirectResult(auth).catch((err) => {
-      console.warn('Redirect sign-in result check:', err?.code || err?.message);
-    });
+    // Complete pending redirect sign-in if the user signed in via redirect (PWA / mobile)
+    getRedirectResult(auth)
+      .then((result) => {
+        if (result?.user) {
+          setAuthError(null);
+        }
+      })
+      .catch((err) => {
+        console.error('[STARKAR Auth] Google redirect sign-in failed:', {
+          code: err?.code,
+          message: err?.message,
+          email: err?.customData?.email,
+          domain: typeof window !== 'undefined' ? window.location.hostname : '',
+          error: err,
+        });
+        setAuthError(err);
+      });
     const unsub = onAuthStateChanged(auth, (user) => {
       setFirebaseUser(user);
       setProfileLoaded(false);
@@ -257,18 +291,69 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const signInWithGoogle = async () => {
+  const clearAuthError = () => setAuthError(null);
+
+  const signInWithGooglePopup = async () => {
+    setAuthError(null);
     try {
       await signInWithPopup(auth, googleProvider);
-    } catch (err) {
+    } catch (err: unknown) {
       // If the popup actually completed auth despite a transient COOP close error, proceed cleanly
       if (auth.currentUser) return;
+      const firebaseErr = err as { code?: string; message?: string; customData?: { email?: string } };
+      console.error('[STARKAR Auth] Google popup sign-in failed:', {
+        code: firebaseErr?.code,
+        message: firebaseErr?.message,
+        email: firebaseErr?.customData?.email,
+        domain: typeof window !== 'undefined' ? window.location.hostname : '',
+        error: err,
+      });
       throw err;
     }
   };
 
   const signInWithGoogleRedirect = async () => {
-    await signInWithRedirect(auth, googleProvider);
+    setAuthError(null);
+    try {
+      await signInWithRedirect(auth, googleProvider);
+    } catch (err: unknown) {
+      const firebaseErr = err as { code?: string; message?: string; customData?: { email?: string } };
+      console.error('[STARKAR Auth] Google redirect sign-in failed:', {
+        code: firebaseErr?.code,
+        message: firebaseErr?.message,
+        email: firebaseErr?.customData?.email,
+        domain: typeof window !== 'undefined' ? window.location.hostname : '',
+        error: err,
+      });
+      throw err;
+    }
+  };
+
+  const signInWithGoogle = async () => {
+    if (shouldUseRedirectAuth()) {
+      await signInWithGoogleRedirect();
+      return;
+    }
+    try {
+      await signInWithGooglePopup();
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code || '';
+      if (
+        code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment'
+      ) {
+        // Fallback to redirect only when outside an iframe
+        try {
+          if (window.self === window.top) {
+            await signInWithGoogleRedirect();
+            return;
+          }
+        } catch {
+          // Stay with original popup error inside cross-origin iframe
+        }
+      }
+      throw err;
+    }
   };
 
   const signInWithEmail = async (email: string, password: string) => {
@@ -476,6 +561,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         profile,
         privateData,
         authReady,
+        authError,
+        clearAuthError,
         needsProfileSetup,
         isAdmin,
         adminRole,
@@ -485,6 +572,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setTheme,
         setLanguage,
         signInWithGoogle,
+        signInWithGooglePopup,
         signInWithGoogleRedirect,
         signInWithEmail,
         signUpWithEmail,

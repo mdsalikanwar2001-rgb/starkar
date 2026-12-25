@@ -18,6 +18,8 @@ const BYPASS_HOSTS = [
   'www.googleapis.com',
   'apis.google.com',
   'accounts.google.com',
+  'firebaseapp.com',
+  'googleusercontent.com',
 ];
 
 self.addEventListener('install', (event) => {
@@ -57,10 +59,11 @@ self.addEventListener('fetch', (event) => {
 
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
 
-  // Never cache version.json, API calls, or Firebase Auth/Firestore traffic.
+  // Never cache version.json, API calls, auth handler paths, or Firebase Auth/Firestore traffic.
   if (
     url.pathname.endsWith('/version.json') ||
     url.pathname.includes('/api/') ||
+    url.pathname.includes('/__/auth/') ||
     BYPASS_HOSTS.some((host) => url.hostname.includes(host))
   ) {
     return;
