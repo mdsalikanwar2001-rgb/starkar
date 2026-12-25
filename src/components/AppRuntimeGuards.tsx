@@ -1,6 +1,5 @@
 import { useEffect, useState, useCallback } from 'react';
 import { WifiOff, RefreshCw, Sparkles, X } from 'lucide-react';
-import { registerSW } from 'virtual:pwa-register';
 import {
   applyAppUpdate,
   fetchServerVersion,
@@ -23,13 +22,9 @@ export function AppRuntimeGuards() {
   const [swNeedsRefresh, setSwNeedsRefresh] = useState(false);
   const [dismissedVersion, setDismissedVersion] = useState<string | null>(null);
   const [isUpdating, setIsUpdating] = useState(false);
-  const [updateSWFn, setUpdateSWFn] = useState<
-    ((reloadPage?: boolean) => Promise<void>) | undefined
-  >(undefined);
 
   const checkVersion = useCallback(async () => {
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-    // Ensure initial version is persisted in localStorage on first launch.
     getCurrentStoredVersion();
     const remote = await fetchServerVersion();
     if (remote && isNewerVersion(remote)) {
@@ -52,25 +47,6 @@ export function AppRuntimeGuards() {
       window.removeEventListener('offline', handleOffline);
     };
   }, [checkVersion]);
-
-  useEffect(() => {
-    const swUpdater = registerSW({
-      immediate: true,
-      onNeedRefresh() {
-        setSwNeedsRefresh(true);
-      },
-      onRegisteredSW(_swUrl, registration) {
-        if (registration) {
-          window.setInterval(() => {
-            if (navigator.onLine) {
-              void registration.update();
-            }
-          }, 30 * 60 * 1000);
-        }
-      },
-    });
-    setUpdateSWFn(() => swUpdater);
-  }, []);
 
   useEffect(() => {
     void checkVersion();
@@ -117,7 +93,7 @@ export function AppRuntimeGuards() {
 
   const handleUpdateNow = async () => {
     setIsUpdating(true);
-    await applyAppUpdate(updateSWFn, updateInfo?.version);
+    await applyAppUpdate(undefined, updateInfo?.version);
   };
 
   const currentVersion = getCurrentStoredVersion();
