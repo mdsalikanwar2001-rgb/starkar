@@ -554,9 +554,33 @@
         "status": { "type": "string", "enum": ["active", "closed"] }
       },
       "required": ["leaderId", "mode", "maxMembers", "memberIds", "kickedIds", "status"]
+    },
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Cloud-synced account snapshot (profile + settings) under users/{uid} so user data survives app uninstall and reinstall.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "maxLength": 30 },
+        "displayName": { "type": "string", "maxLength": 60 },
+        "email": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "bio": { "type": "string", "maxLength": 240 },
+        "avatarUrl": { "type": "string", "maxLength": 180000 },
+        "location": { "type": "string", "maxLength": 80 },
+        "website": { "type": "string", "maxLength": 200 },
+        "theme": { "type": "string", "enum": ["dark", "light"] },
+        "language": { "type": "string", "enum": ["en", "hi"] },
+        "isPrivate": { "type": "boolean" },
+        "postsCount": { "type": "number" },
+        "settings": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "updatedAt"]
     }
   },
   "firestore": {
+    "/users/{userId}": { "schema": { "$ref": "#/entities/UserAccount" }, "description": "Owner-only cloud account profile & settings backup" },
     "/profiles/{userId}": { "schema": { "$ref": "#/entities/PublicProfile" }, "description": "Public profile records (no PII)" },
     "/users_private/{userId}": { "schema": { "$ref": "#/entities/UserPrivate" }, "description": "Isolated PII and private settings" },
     "/admins/{userId}": { "schema": { "$ref": "#/entities/AdminRole" }, "description": "Admin RBAC role assignments" },

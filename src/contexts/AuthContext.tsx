@@ -93,6 +93,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [language, setLanguageState] = useState<AppLanguage>('en');
   const recaptchaRef = React.useRef<RecaptchaVerifier | null>(null);
   const phoneConfirmationRef = React.useRef<ConfirmationResult | null>(null);
+  const userDocCheckedRef = React.useRef<string | null>(null);
 
   useEffect(() => {
     void testConnection();
@@ -134,7 +135,39 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       profileRef,
       (snap) => {
         if (snap.exists()) {
-          setProfile(snap.data() as PublicProfile);
+          const loadedProfile = snap.data() as PublicProfile;
+          setProfile(loadedProfile);
+          // Backfill users/{uid} once per session for older accounts created before cloud mirror was added.
+          if (userDocCheckedRef.current !== uid) {
+            userDocCheckedRef.current = uid;
+            const userDocRef = doc(db, 'users', uid);
+            getDoc(userDocRef)
+              .then((uSnap) => {
+                if (!uSnap.exists()) {
+                  setDoc(
+                    userDocRef,
+                    {
+                      uid,
+                      username: (loadedProfile.username || '').slice(0, 30),
+                      displayName: (loadedProfile.displayName || '').slice(0, 60),
+                      email: (firebaseUser.email?.endsWith('@phone.starkar.app') ? '' : firebaseUser.email || '').slice(0, 160),
+                      phone: (firebaseUser.phoneNumber || '').slice(0, 30),
+                      bio: (loadedProfile.bio || '').slice(0, 240),
+                      avatarUrl: (loadedProfile.avatarUrl || '').slice(0, 180000),
+                      location: (loadedProfile.location || '').slice(0, 80),
+                      website: (loadedProfile.website || '').slice(0, 200),
+                      isPrivate: Boolean(loadedProfile.isPrivate),
+                      postsCount: typeof loadedProfile.postsCount === 'number' ? loadedProfile.postsCount : 0,
+                      theme,
+                      language,
+                      updatedAt: serverTimestamp(),
+                    },
+                    { merge: true },
+                  ).catch(() => {});
+                }
+              })
+              .catch(() => {});
+          }
         } else {
           setProfile(null);
         }
@@ -201,6 +234,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         theme: nextTheme,
         updatedAt: serverTimestamp(),
       }).catch(() => {});
+      setDoc(
+        doc(db, 'users', firebaseUser.uid),
+        { uid: firebaseUser.uid, theme: nextTheme, updatedAt: serverTimestamp() },
+        { merge: true },
+      ).catch(() => {});
     }
   };
 
@@ -211,6 +249,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         language: nextLang,
         updatedAt: serverTimestamp(),
       }).catch(() => {});
+      setDoc(
+        doc(db, 'users', firebaseUser.uid),
+        { uid: firebaseUser.uid, language: nextLang, updatedAt: serverTimestamp() },
+        { merge: true },
+      ).catch(() => {});
     }
   };
 
@@ -355,6 +398,32 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         updatedAt: serverTimestamp(),
       };
       await setDoc(doc(db, 'users_private', uid), privatePayload);
+
+      await setDoc(
+        doc(db, 'users', uid),
+        {
+          uid,
+          username: cleanUsername,
+          displayName: cleanDisplayName,
+          email: privatePayload.email,
+          phone: privatePayload.phone,
+          bio: profilePayload.bio,
+          avatarUrl: profilePayload.avatarUrl,
+          location: profilePayload.location,
+          website: profilePayload.website,
+          isPrivate: profilePayload.isPrivate,
+          postsCount: 0,
+          theme,
+          language,
+          settings: {
+            lastSeenPrivacy: 'everyone',
+            readReceiptsEnabled: true,
+            twoFactorEnabled: false,
+          },
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      ).catch(() => {});
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, `profiles/${uid}`);
     }
@@ -368,6 +437,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const safePatch = { ...patch, updatedAt: serverTimestamp() };
       delete (safePatch as { uid?: string }).uid;
       await updateDoc(ref, safePatch);
+
+      const settingsMirror: Record<string, unknown> = {};
+      if ('lastSeenPrivacy' in patch) settingsMirror.lastSeenPrivacy = patch.lastSeenPrivacy;
+      if ('readReceiptsEnabled' in patch) settingsMirror.readReceiptsEnabled = patch.readReceiptsEnabled;
+      if ('twoFactorEnabled' in patch) settingsMirror.twoFactorEnabled = patch.twoFactorEnabled;
+      if ('hideLikeCounts' in patch) settingsMirror.hideLikeCounts = patch.hideLikeCounts;
+      if ('allowComments' in patch) settingsMirror.allowComments = patch.allowComments;
+      if ('allowStoryReplies' in patch) settingsMirror.allowStoryReplies = patch.allowStoryReplies;
+      if ('showActivityStatus' in patch) settingsMirror.showActivityStatus = patch.showActivityStatus;
+      if ('dailyTimeLimitMinutes' in patch) settingsMirror.dailyTimeLimitMinutes = patch.dailyTimeLimitMinutes;
+      if ('pushNotifications' in patch) settingsMirror.pushNotifications = patch.pushNotifications;
+      if ('dataSaverMode' in patch) settingsMirror.dataSaverMode = patch.dataSaverMode;
+
+      const userMirror: Record<string, unknown> = {
+        uid,
+        updatedAt: serverTimestamp(),
+      };
+      if (patch.theme) userMirror.theme = patch.theme;
+      if (patch.language) userMirror.language = patch.language;
+      if (Object.keys(settingsMirror).length > 0) {
+        userMirror.settings = settingsMirror;
+      }
+      setDoc(doc(db, 'users', uid), userMirror, { merge: true }).catch(() => {});
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `users_private/${uid}`);
     }

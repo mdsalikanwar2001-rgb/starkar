@@ -250,6 +250,29 @@ service cloud.firestore {
         && isValidUserPrivateBoolsB(data);
     }
 
+    function isValidUserAccount(data) {
+      return data.keys().hasAll(['uid', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'username', 'displayName', 'email', 'phone', 'bio', 'avatarUrl',
+          'location', 'website', 'theme', 'language', 'isPrivate', 'postsCount',
+          'settings', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && isOptionalString(data, 'username', 30)
+        && isOptionalString(data, 'displayName', 60)
+        && isOptionalString(data, 'email', 160)
+        && isOptionalString(data, 'phone', 30)
+        && isOptionalString(data, 'bio', 240)
+        && isOptionalString(data, 'avatarUrl', 180000)
+        && isOptionalString(data, 'location', 80)
+        && isOptionalString(data, 'website', 200)
+        && (!('theme' in data) || data.theme in ['dark', 'light'])
+        && (!('language' in data) || data.language in ['en', 'hi'])
+        && (!('isPrivate' in data) || data.isPrivate is bool)
+        && (!('postsCount' in data) || (data.postsCount is number && data.postsCount >= 0))
+        && (!('settings' in data) || (data.settings is map && data.settings.size() <= 40));
+    }
+
     function isValidAdminRole(data) {
       return data.keys().hasAll(['uid', 'email', 'role', 'createdAt'])
         && data.keys().hasOnly(['uid', 'email', 'role', 'grantedBy', 'createdAt'])
@@ -674,6 +697,22 @@ service cloud.firestore {
       allow update: if isValidId(userId)
         && (isOwner(userId) || isAdmin())
         && isValidUserPrivate(incoming())
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserAccount(incoming())
+        && incoming().uid == userId
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && (isOwner(userId) || isAdmin())
+        && isValidUserAccount(incoming())
         && incoming().uid == existing().uid
         && incoming().updatedAt == request.time;
       allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
