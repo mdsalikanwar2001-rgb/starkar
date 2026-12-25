@@ -1,0 +1,6 @@
+{
+  "name": "STARKAR",
+  "description": "Your Identity. Your Stardom. Next-generation luxury social media platform with real-time feed, vertical reels, stories, Lock Chat, Golden Star verification, subscriptions, Creator Studio, and Admin Dashboard.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
