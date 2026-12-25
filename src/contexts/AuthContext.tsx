@@ -85,6 +85,17 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+const USE_POPUP_SESSION_KEY = 'starkar_use_popup_auth';
+
+function isInstalledPWA(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (
+    window.matchMedia?.('(display-mode: standalone)').matches ||
+    window.matchMedia?.('(display-mode: fullscreen)').matches ||
+    (window.navigator as { standalone?: boolean }).standalone === true
+  );
+}
+
 function shouldUseRedirectAuth(): boolean {
   if (typeof window === 'undefined') return false;
   // Inside cross-origin iframes (such as AI Studio preview), popup is required.
@@ -93,13 +104,35 @@ function shouldUseRedirectAuth(): boolean {
   } catch {
     return false;
   }
-  const isStandalone =
-    window.matchMedia?.('(display-mode: standalone)').matches ||
-    (window.navigator as { standalone?: boolean }).standalone === true;
+  // If redirect already failed in this session, prefer popup automatically.
+  try {
+    if (window.sessionStorage.getItem(USE_POPUP_SESSION_KEY) === '1') {
+      return false;
+    }
+  } catch {
+    // ignore storage restriction
+  }
+  // Chrome Android / Desktop Installed PWAs work reliably with popup (Custom Tab)
+  // because cross-origin redirects suffer from third-party storage partitioning.
+  if (isInstalledPWA()) {
+    return false;
+  }
   const ua = window.navigator.userAgent || '';
   const isMobileOrWebView =
     /\bwv\b/i.test(ua) || /(android|iphone|ipad|ipod|mobile)/i.test(ua);
-  return isStandalone || isMobileOrWebView;
+  return isMobileOrWebView;
+}
+
+function refreshServiceWorkerInBackground(): void {
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
+  navigator.serviceWorker
+    .getRegistrations()
+    .then((regs) => {
+      regs.forEach((reg) => {
+        reg.update().catch(() => {});
+      });
+    })
+    .catch(() => {});
 }
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
@@ -118,21 +151,44 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     void testConnection();
-    // Complete pending redirect sign-in if the user signed in via redirect (PWA / mobile)
+    // Complete pending redirect sign-in if the user signed in via redirect
     getRedirectResult(auth)
       .then((result) => {
         if (result?.user) {
           setAuthError(null);
+          try {
+            window.sessionStorage.removeItem(USE_POPUP_SESSION_KEY);
+          } catch {
+            // noop
+          }
         }
       })
       .catch((err) => {
-        console.error('[STARKAR Auth] Google redirect sign-in failed:', {
-          code: err?.code,
+        const code = err?.code || '';
+        console.error('[STARKAR Auth] Google redirect result failed:', {
+          code,
           message: err?.message,
           email: err?.customData?.email,
           domain: typeof window !== 'undefined' ? window.location.hostname : '',
+          online: typeof navigator !== 'undefined' ? navigator.onLine : true,
+          isPWA: isInstalledPWA(),
+          swControlled:
+            typeof navigator !== 'undefined' && 'serviceWorker' in navigator
+              ? Boolean(navigator.serviceWorker.controller)
+              : false,
           error: err,
         });
+        // Remember that redirect failed so the next click uses popup directly.
+        try {
+          window.sessionStorage.setItem(USE_POPUP_SESSION_KEY, '1');
+        } catch {
+          // noop
+        }
+        refreshServiceWorkerInBackground();
+        // Do NOT surface false auth/network-request-failed errors from redirect return.
+        if (code === 'auth/network-request-failed' || code === 'auth/internal-error') {
+          return;
+        }
         setAuthError(err);
       });
     const unsub = onAuthStateChanged(auth, (user) => {
@@ -296,6 +352,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const signInWithGooglePopup = async () => {
     setAuthError(null);
     try {
+      // Keep signInWithPopup synchronous inside the click gesture (no preceding await).
       await signInWithPopup(auth, googleProvider);
     } catch (err: unknown) {
       // If the popup actually completed auth despite a transient COOP close error, proceed cleanly
@@ -306,8 +363,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         message: firebaseErr?.message,
         email: firebaseErr?.customData?.email,
         domain: typeof window !== 'undefined' ? window.location.hostname : '',
+        online: typeof navigator !== 'undefined' ? navigator.onLine : true,
+        isPWA: isInstalledPWA(),
+        swControlled:
+          typeof navigator !== 'undefined' && 'serviceWorker' in navigator
+            ? Boolean(navigator.serviceWorker.controller)
+            : false,
         error: err,
       });
+      if (firebaseErr?.code === 'auth/network-request-failed') {
+        refreshServiceWorkerInBackground();
+      }
       throw err;
     }
   };
@@ -323,16 +389,38 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         message: firebaseErr?.message,
         email: firebaseErr?.customData?.email,
         domain: typeof window !== 'undefined' ? window.location.hostname : '',
+        online: typeof navigator !== 'undefined' ? navigator.onLine : true,
+        isPWA: isInstalledPWA(),
+        swControlled:
+          typeof navigator !== 'undefined' && 'serviceWorker' in navigator
+            ? Boolean(navigator.serviceWorker.controller)
+            : false,
         error: err,
       });
+      try {
+        window.sessionStorage.setItem(USE_POPUP_SESSION_KEY, '1');
+      } catch {
+        // noop
+      }
+      refreshServiceWorkerInBackground();
       throw err;
     }
   };
 
   const signInWithGoogle = async () => {
     if (shouldUseRedirectAuth()) {
-      await signInWithGoogleRedirect();
-      return;
+      try {
+        await signInWithGoogleRedirect();
+        return;
+      } catch (err: unknown) {
+        const code = (err as { code?: string })?.code || '';
+        if (code === 'auth/cancelled-popup-request') {
+          throw err;
+        }
+        // Automatically retry with popup whenever redirect fails.
+        await signInWithGooglePopup();
+        return;
+      }
     }
     try {
       await signInWithGooglePopup();

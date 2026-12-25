@@ -29,7 +29,12 @@
     <script>
       if ('serviceWorker' in navigator) {
         window.addEventListener('load', () => {
-          navigator.serviceWorker.register('/starkar/sw.js', { scope: '/starkar/' }).catch(() => {});
+          navigator.serviceWorker
+            .register('/starkar/sw.js', { scope: '/starkar/', updateViaCache: 'none' })
+            .then((reg) => {
+              reg.update().catch(() => {});
+            })
+            .catch(() => {});
         });
       }
     </script>

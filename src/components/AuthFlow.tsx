@@ -139,8 +139,14 @@ export function AuthFlow() {
       code === 'auth/network-request-failed' ||
       rawMsg.includes('auth/network-request-failed')
     ) {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setGoogleFallback('none');
+        return 'You are offline. Reconnect to the internet and try again.';
+      }
       setGoogleFallback(provider === 'google' ? 'popup' : 'none');
-      return `Network error while contacting Google Sign-In. Check your internet connection and retry. (${code || 'auth/network-request-failed'})`;
+      return provider === 'google'
+        ? 'Google Sign-In could not complete in this session. Tap Continue with Google again or use Popup Sign-In below.'
+        : 'Unable to reach authentication service right now. Please try again.';
     }
     if (
       code === 'auth/web-storage-unsupported' ||
