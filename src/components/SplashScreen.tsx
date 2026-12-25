@@ -30,7 +30,7 @@ export function SplashScreen({ visible }: SplashScreenProps) {
       <div className="relative flex flex-col items-center">
         <div className="relative flex h-24 w-24 items-center justify-center overflow-hidden rounded-[28px] border border-amber-500/40 bg-zinc-950 shadow-[0_0_50px_rgba(245,158,11,0.28)]">
           <img
-            src="./pwa-192x192.png"
+            src="./icons/icon-192.png"
             alt="STARKAR Logo"
             className="h-full w-full object-cover"
           />

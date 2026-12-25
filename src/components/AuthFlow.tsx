@@ -38,7 +38,13 @@ export function AuthFlow() {
     logout,
   } = useAuth();
 
-  const [mode, setMode] = useState<AuthMode>('welcome');
+  const [mode, setMode] = useState<AuthMode>(() => {
+    if (typeof window === 'undefined') return 'welcome';
+    const action = new URLSearchParams(window.location.search).get('action');
+    if (action === 'login') return 'login';
+    if (action === 'signup') return 'signup';
+    return 'welcome';
+  });
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [displayName, setDisplayName] = useState('');

@@ -1,0 +1,93 @@
+{
+  "id": "/starkar/",
+  "name": "STARKAR",
+  "short_name": "STARKAR",
+  "description": "STARKAR - Create, Connect, Earn",
+  "start_url": "/starkar/",
+  "scope": "/starkar/",
+  "display": "standalone",
+  "display_override": ["fullscreen", "standalone"],
+  "orientation": "portrait",
+  "background_color": "#000000",
+  "theme_color": "#000000",
+  "lang": "en",
+  "dir": "ltr",
+  "categories": ["social", "entertainment", "lifestyle"],
+  "icons": [
+    {
+      "src": "/starkar/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/starkar/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/starkar/icons/maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "screenshots": [
+    {
+      "src": "/starkar/screenshots/mobile-1080x1920.png",
+      "sizes": "1080x1920",
+      "type": "image/png",
+      "form_factor": "narrow",
+      "label": "STARKAR mobile app — Create, Connect, Earn"
+    },
+    {
+      "src": "/starkar/screenshots/desktop-1280x720.png",
+      "sizes": "1280x720",
+      "type": "image/png",
+      "form_factor": "wide",
+      "label": "STARKAR desktop web app — Feed, Reels, World Request & Chat"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Login",
+      "short_name": "Login",
+      "description": "Sign in to your STARKAR account",
+      "url": "/starkar/?action=login",
+      "icons": [
+        {
+          "src": "/starkar/icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Signup",
+      "short_name": "Signup",
+      "description": "Create a new STARKAR account",
+      "url": "/starkar/?action=signup",
+      "icons": [
+        {
+          "src": "/starkar/icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Dashboard",
+      "short_name": "Dashboard",
+      "description": "Open your STARKAR feed and dashboard",
+      "url": "/starkar/?action=dashboard",
+      "icons": [
+        {
+          "src": "/starkar/icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    }
+  ]
+}
