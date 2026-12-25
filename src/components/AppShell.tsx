@@ -58,7 +58,7 @@ export function AppShell({
   }
 
   return (
-    <div className="min-h-screen w-full max-w-full overflow-x-hidden bg-[#F8F7F4] dark:bg-[#09090B] text-neutral-900 dark:text-neutral-100 flex">
+    <div className="min-h-[100svh] h-auto w-full max-w-full overflow-x-clip bg-[#F8F7F4] dark:bg-[#09090B] text-neutral-900 dark:text-neutral-100 flex">
       {/* Desktop Left Sidebar */}
       <aside className="hidden lg:flex flex-col w-64 shrink-0 border-r border-neutral-200 dark:border-neutral-800/90 bg-white dark:bg-[#0B0B0E] sticky top-0 h-screen px-4 py-6">
         <button
@@ -150,7 +150,7 @@ export function AppShell({
       </aside>
 
       {/* Main Content Area */}
-      <div className="flex-1 flex flex-col min-w-0 max-w-full overflow-x-hidden pb-[calc(4.5rem+env(safe-area-inset-bottom,0px))] lg:pb-0">
+      <div className="flex-1 flex flex-col min-w-0 max-w-full h-auto overflow-x-clip pb-[calc(4.5rem+env(safe-area-inset-bottom,0px))] lg:pb-0">
         {/* Mobile Compact Top Header */}
         <header className="safe-top lg:hidden sticky top-0 z-30 min-h-14 px-4 bg-white/90 dark:bg-[#0B0B0E]/90 backdrop-blur-md border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between">
           <button onClick={() => onNavigate('feed')} className="shrink-0">

@@ -257,7 +257,7 @@ export function AuthFlow() {
   // ── Profile Setup Onboarding ──
   if (needsProfileSetup && firebaseUser) {
     return (
-      <div className="safe-top safe-bottom min-h-screen w-full max-w-full overflow-x-hidden bg-[#F8F7F4] dark:bg-[#09090B] text-neutral-900 dark:text-neutral-100 flex items-center justify-center p-6">
+      <div className="safe-top safe-bottom min-h-[100svh] h-auto w-full overflow-y-auto overflow-x-clip bg-[#F8F7F4] dark:bg-[#09090B] text-neutral-900 dark:text-neutral-100 flex items-center justify-center p-4 sm:p-6">
         <div className="w-full max-w-xl bg-white dark:bg-[#111114] border border-neutral-200 dark:border-neutral-800 rounded-2xl p-8">
           <div className="flex items-center justify-between mb-6">
             <BrandLogo size="sm" />
@@ -444,16 +444,18 @@ export function AuthFlow() {
 
   // ── Welcome / Login / Sign Up Screen ──
   return (
-    <div className="safe-bottom min-h-screen w-full max-w-full overflow-x-hidden bg-[#F8F7F4] dark:bg-[#09090B] text-neutral-900 dark:text-neutral-100 flex flex-col lg:flex-row">
+    <div className="safe-bottom min-h-[100svh] h-auto w-full overflow-y-auto overflow-x-clip bg-[#F8F7F4] dark:bg-[#09090B] text-neutral-900 dark:text-neutral-100 flex flex-col lg:flex-row">
       {/* Left Cinematic Visual Panel */}
-      <div className="relative lg:w-[54%] min-h-[300px] lg:min-h-screen overflow-hidden flex flex-col justify-between p-8 lg:p-14 bg-[#09090B]">
-        <img
-          src={ASSETS.welcomeHero}
-          alt="STARKAR architectural lounge at twilight"
-          referrerPolicy="no-referrer"
-          className="absolute inset-0 w-full h-full object-cover opacity-80"
-        />
-        <div className="absolute inset-0 bg-gradient-to-t from-[#09090B] via-[#09090B]/55 to-[#09090B]/30" />
+      <div className="relative w-full lg:w-[54%] min-h-[260px] sm:min-h-[300px] lg:min-h-[100svh] flex flex-col justify-between p-5 sm:p-8 lg:p-14 bg-[#09090B]">
+        <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
+          <img
+            src={ASSETS.welcomeHero}
+            alt=""
+            referrerPolicy="no-referrer"
+            className="h-full w-full object-cover opacity-80"
+          />
+          <div className="absolute inset-0 bg-gradient-to-t from-[#09090B] via-[#09090B]/55 to-[#09090B]/30" />
+        </div>
 
         <div className="relative z-10 flex items-center justify-between">
           <div className="inline-flex items-center gap-2.5">
@@ -467,14 +469,14 @@ export function AuthFlow() {
           </div>
         </div>
 
-        <div className="relative z-10 max-w-xl mt-12 lg:mt-0">
-          <h1 className="font-display text-5xl lg:text-6xl font-semibold text-white leading-[1.06] mb-5">
+        <div className="relative z-10 max-w-xl mt-8 sm:mt-12 lg:mt-0">
+          <h1 className="font-display text-4xl sm:text-5xl lg:text-6xl font-semibold text-white leading-[1.06] mb-4 sm:mb-5">
             Your Identity. <span className="gold-gradient-text italic">Your Stardom.</span>
           </h1>
-          <p className="text-neutral-300 text-base leading-relaxed max-w-md mb-8">
+          <p className="text-neutral-300 text-sm sm:text-base leading-relaxed max-w-md mb-6 sm:mb-8">
             An editorial social network built for creators, patrons, and authentic voices — featuring Golden Star verification, encrypted Lock Chat, and calm luxury design.
           </p>
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-neutral-300/90">
+          <div className="flex flex-wrap items-center gap-x-3 sm:gap-x-4 gap-y-2 text-xs text-neutral-300/90">
             <span>Golden Star Verification</span>
             <span aria-hidden="true">·</span>
             <span>AES-GCM Lock Chat</span>
@@ -487,7 +489,7 @@ export function AuthFlow() {
       </div>
 
       {/* Right Authentication Panel */}
-      <div className="flex-1 flex flex-col justify-between p-6 sm:p-10 lg:p-14 bg-white dark:bg-[#0D0D10]">
+      <div className="flex-1 w-full h-auto flex flex-col justify-between p-5 sm:p-10 lg:p-14 bg-white dark:bg-[#0D0D10]">
         <div className="flex items-center justify-end gap-3">
           <button
             onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
@@ -828,7 +830,7 @@ export function AuthFlow() {
           )}
         </div>
 
-        <div className="flex items-center justify-between text-xs text-neutral-500 pt-4 border-t border-neutral-200 dark:border-neutral-800">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-neutral-500 pt-4 border-t border-neutral-200 dark:border-neutral-800">
           <span className="inline-flex items-center gap-1.5">
             <ShieldCheck className="w-3.5 h-3.5 text-[#C9A24B]" />
             Secure account protection
