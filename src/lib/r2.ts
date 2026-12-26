@@ -1,4 +1,5 @@
-import { authFetch } from './firebase';
+import { getDownloadURL, ref, uploadBytesResumable } from 'firebase/storage';
+import { auth, authFetch, storage } from './firebase';
 import { MAX_AUDIO_BYTES, MAX_VIDEO_BYTES, compressVideoMax720p10MB } from './cloudinary';
 
 export type R2FolderKind = 'reels' | 'audio';
@@ -12,6 +13,13 @@ interface R2PresignResponse {
   error?: string;
 }
 
+class R2NotConfiguredError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'R2NotConfiguredError';
+  }
+}
+
 async function requestR2Presign(
   kind: R2FolderKind,
   fileName: string,
@@ -23,11 +31,14 @@ async function requestR2Presign(
     body: JSON.stringify({ kind, fileName, contentType, fileSize }),
   });
   const data = (await res.json().catch(() => ({}))) as Partial<R2PresignResponse>;
-  if (!res.ok || !data.configured || !data.uploadUrl || !data.publicUrl) {
-    throw new Error(
+  if (res.status === 503 || data.configured === false) {
+    throw new R2NotConfiguredError(
       data.error ||
-        'Cloudflare R2 is not configured yet. Add R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME, and R2_PUBLIC_BASE_URL in Settings > Secrets.',
+        'Cloudflare R2 is not configured yet. Add R2 keys in Settings > Secrets.',
     );
+  }
+  if (!res.ok || !data.uploadUrl || !data.publicUrl) {
+    throw new Error(data.error || 'Could not prepare Cloudflare R2 upload.');
   }
   return data as R2PresignResponse;
 }
@@ -60,6 +71,77 @@ function putBlobToR2WithProgress(
   });
 }
 
+async function uploadBlobToFirebaseStorageFallback(
+  kind: R2FolderKind,
+  blob: Blob,
+  safeName: string,
+  contentType: string,
+  onProgress?: (pct: number) => void,
+): Promise<string> {
+  await auth.authStateReady();
+  const uid = (auth.currentUser?.uid || 'anon').replace(/[^a-zA-Z0-9_-]/g, '');
+  const storageRef = ref(storage, `${kind}/${uid}/${Date.now()}_${safeName}`);
+
+  return new Promise<string>((resolve, reject) => {
+    let settled = false;
+    const task = uploadBytesResumable(storageRef, blob, { contentType });
+
+    const timeout = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      task.cancel();
+      reject(
+        new Error(
+          'Upload failed. Please add Cloudflare R2 keys in Settings > Secrets or enable Firebase Storage.',
+        ),
+      );
+    }, 20000);
+
+    task.on(
+      'state_changed',
+      (snap) => {
+        if (onProgress && snap.totalBytes > 0) {
+          onProgress(Math.min(99, Math.round((snap.bytesTransferred / snap.totalBytes) * 100)));
+        }
+      },
+      () => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timeout);
+        reject(
+          new Error(
+            'Upload failed. Please add Cloudflare R2 keys in Settings > Secrets or enable Firebase Storage.',
+          ),
+        );
+      },
+      () => {
+        if (settled) return;
+        window.clearTimeout(timeout);
+        getDownloadURL(task.snapshot.ref)
+          .then((url) => {
+            if (settled) return;
+            settled = true;
+            if (!/^https:\/\//i.test(url)) {
+              reject(new Error('Invalid uploaded media URL.'));
+              return;
+            }
+            onProgress?.(100);
+            resolve(url);
+          })
+          .catch(() => {
+            if (settled) return;
+            settled = true;
+            reject(
+              new Error(
+                'Upload failed. Please add Cloudflare R2 keys in Settings > Secrets or enable Firebase Storage.',
+              ),
+            );
+          });
+      },
+    );
+  });
+}
+
 function normalizeAudioMime(file: File): string {
   const lower = file.name.toLowerCase();
   if (lower.endsWith('.mp3')) return 'audio/mpeg';
@@ -81,7 +163,8 @@ function normalizeVideoMime(blob: Blob, originalName: string): string {
 }
 
 /**
- * Compresses video strictly max 720p / 10MB and uploads directly to Cloudflare R2.
+ * Compresses video strictly max 720p / 10MB and uploads directly to Cloudflare R2
+ * (or Firebase Storage if R2 secrets are not configured yet).
  * Returns ONLY the public HTTPS URL to store in the database.
  */
 export async function uploadReelVideoToR2(
@@ -98,18 +181,25 @@ export async function uploadReelVideoToR2(
   const ext = contentType === 'video/webm' ? '.webm' : contentType === 'video/quicktime' ? '.mov' : '.mp4';
   const safeName = file.name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9._-]/g, '_') + ext;
 
-  onStatus?.('Uploading Reel to Cloudflare R2…');
-  const ticket = await requestR2Presign('reels', safeName, contentType, compressed.size);
-  await putBlobToR2WithProgress(ticket.uploadUrl, compressed, ticket.contentType, onProgress);
-
-  if (!/^https:\/\//i.test(ticket.publicUrl)) {
-    throw new Error('Invalid Cloudflare R2 public URL.');
+  onStatus?.('Uploading Reel…');
+  try {
+    const ticket = await requestR2Presign('reels', safeName, contentType, compressed.size);
+    await putBlobToR2WithProgress(ticket.uploadUrl, compressed, ticket.contentType, onProgress);
+    if (!/^https:\/\//i.test(ticket.publicUrl)) {
+      throw new Error('Invalid Cloudflare R2 public URL.');
+    }
+    return ticket.publicUrl;
+  } catch (err) {
+    if (err instanceof R2NotConfiguredError) {
+      return uploadBlobToFirebaseStorageFallback('reels', compressed, safeName, contentType, onProgress);
+    }
+    throw err;
   }
-  return ticket.publicUrl;
 }
 
 /**
- * Validates song format (MP3/M4A/WAV, max 10MB) and uploads directly to Cloudflare R2.
+ * Validates song format (MP3/M4A/WAV, max 10MB) and uploads directly to Cloudflare R2
+ * (or Firebase Storage if R2 secrets are not configured yet).
  * Returns ONLY the public HTTPS URL to store in the database.
  */
 export async function uploadSongAudioToR2(
@@ -127,11 +217,18 @@ export async function uploadSongAudioToR2(
 
   const contentType = normalizeAudioMime(file);
   const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-  const ticket = await requestR2Presign('audio', safeName, contentType, file.size);
-  await putBlobToR2WithProgress(ticket.uploadUrl, file, ticket.contentType, onProgress);
 
-  if (!/^https:\/\//i.test(ticket.publicUrl)) {
-    throw new Error('Invalid Cloudflare R2 public URL.');
+  try {
+    const ticket = await requestR2Presign('audio', safeName, contentType, file.size);
+    await putBlobToR2WithProgress(ticket.uploadUrl, file, ticket.contentType, onProgress);
+    if (!/^https:\/\//i.test(ticket.publicUrl)) {
+      throw new Error('Invalid Cloudflare R2 public URL.');
+    }
+    return ticket.publicUrl;
+  } catch (err) {
+    if (err instanceof R2NotConfiguredError) {
+      return uploadBlobToFirebaseStorageFallback('audio', file, safeName, contentType, onProgress);
+    }
+    throw err;
   }
-  return ticket.publicUrl;
 }

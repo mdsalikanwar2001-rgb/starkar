@@ -385,24 +385,11 @@ export function AdminDashboardView() {
   const [audioUploadProgress, setAudioUploadProgress] = useState<number | null>(null);
   const [audioUploading, setAudioUploading] = useState(false);
   const [audioFileUploadFailed, setAudioFileUploadFailed] = useState(false);
-  const [r2Configured, setR2Configured] = useState<boolean | null>(null);
+  const [reuploadingSongId, setReuploadingSongId] = useState<string | null>(null);
   const [localPreviewUrl, setLocalPreviewUrl] = useState('');
   const [localPreviewName, setLocalPreviewName] = useState('');
   const [activePreviewId, setActivePreviewId] = useState<string | null>(null);
   const [audioFormError, setAudioFormError] = useState('');
-  const [editingSongId, setEditingSongId] = useState<string | null>(null);
-  const [editingSongUrl, setEditingSongUrl] = useState('');
-
-  useEffect(() => {
-    fetch('/api/health')
-      .then((res) => res.json())
-      .then((data: { integrations?: { cloudflareR2?: boolean } }) => {
-        if (data?.integrations) {
-          setR2Configured(Boolean(data.integrations.cloudflareR2));
-        }
-      })
-      .catch(() => {});
-  }, []);
 
   useEffect(() => {
     return () => {
@@ -421,7 +408,7 @@ export function AdminDashboardView() {
     setAudioFileUploadFailed(false);
 
     if (file.size > 10 * 1024 * 1024) {
-      const msg = 'File 10MB se bada hai, please chhota MP3/M4A clip ya URL use karein.';
+      const msg = 'File 10MB se bada hai, please chhota MP3/M4A/WAV file select karein.';
       setAudioFormError(msg);
       showNotice(msg);
       return;
@@ -434,6 +421,9 @@ export function AdminDashboardView() {
     const tempPreview = URL.createObjectURL(file);
     setLocalPreviewUrl(tempPreview);
     setLocalPreviewName(file.name);
+    if (!newTrackTitle.trim()) {
+      setNewTrackTitle(file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').slice(0, 80));
+    }
     setActivePreviewId('__draft__');
 
     try {
@@ -449,7 +439,7 @@ export function AdminDashboardView() {
       setAudioFileUploadFailed(false);
       setAudioUploadProgress(null);
       setAudioUploading(false);
-      showNotice('Audio uploaded to R2! Preview sun kar Publish karein.');
+      showNotice('Audio uploaded! Preview sun kar Publish karein.');
     } catch (error) {
       console.error('Audio upload error:', error);
       setAudioUploadProgress(null);
@@ -458,7 +448,42 @@ export function AdminDashboardView() {
       setNewTrackAudioUrl('');
       const msg = error instanceof Error ? error.message : 'Audio upload failed.';
       setAudioFormError(msg);
-      showNotice('Song upload failed — URL save nahi hua.');
+      showNotice('Song upload failed.');
+    }
+  };
+
+  const handleReuploadExistingSong = async (
+    t: CustomAudioTrack,
+    e: React.ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 10 * 1024 * 1024) {
+      showNotice('File 10MB se bada hai, please chhota MP3/M4A/WAV file select karein.');
+      return;
+    }
+    try {
+      setReuploadingSongId(t.id);
+      const downloadUrl = await uploadSongAudioToR2(file);
+      if (!isValidRemoteAudioUrl(downloadUrl)) {
+        throw new Error('Song URL invalid');
+      }
+      await updateDoc(doc(db, 'audio_tracks', t.id), {
+        audioUrl: downloadUrl.slice(0, 2000),
+        updatedAt: serverTimestamp(),
+      });
+      invalidateAudioTracksCache();
+      setAudioTracks((prev) =>
+        prev.map((x) => (x.id === t.id ? { ...x, audioUrl: downloadUrl.slice(0, 2000) } : x)),
+      );
+      await writeAudit('audio.update', 'audio_track', t.id, `Re-uploaded audio file for "${t.title}"`);
+      setActivePreviewId(t.id);
+      showNotice(`Audio updated for "${t.title}"! Tap Play to verify.`);
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : 'Audio upload failed.');
+    } finally {
+      setReuploadingSongId(null);
     }
   };
 
@@ -467,17 +492,17 @@ export function AdminDashboardView() {
     setAudioFormError('');
     if (!newTrackTitle.trim() || !newTrackArtist.trim()) return;
     if (audioUploading) {
-      setAudioFormError('Please wait until the song finishes uploading.');
+      setAudioFormError('Please wait until the audio file finishes uploading.');
       return;
     }
 
     const cleanAudioUrl = newTrackAudioUrl.trim();
     if (!cleanAudioUrl || !isValidRemoteAudioUrl(cleanAudioUrl)) {
       const msg = audioFileUploadFailed
-        ? 'Song file upload fail ho gaya tha (R2 keys missing/error). Pehle R2 configure karein (Settings > Secrets) ya direct HTTPS MP3 URL paste karein.'
-        : 'Song URL invalid — publish karne ke liye direct HTTPS MP3/M4A/WAV URL zaroori hai (Base64 ya Blob URL save nahi hota).';
+        ? 'Audio file upload fail ho gaya tha. Please storage setup check karke dobara file upload karein.'
+        : 'Pehle audio file select karke upload karein (MP3, M4A, WAV).';
       setAudioFormError(msg);
-      showNotice('Song URL invalid');
+      showNotice(msg);
       return;
     }
 
@@ -513,26 +538,6 @@ export function AdminDashboardView() {
     setNewTrackArtist('');
     setNewTrackAudioUrl('');
     showNotice(`Song "${payload.title}" live in Reels & Stories Audio Picker!`);
-  };
-
-  const handleSaveExistingSongUrl = async (t: CustomAudioTrack) => {
-    const clean = editingSongUrl.trim();
-    if (!isValidRemoteAudioUrl(clean)) {
-      showNotice('Song URL invalid — enter a valid https:// MP3/M4A/WAV link.');
-      return;
-    }
-    await updateDoc(doc(db, 'audio_tracks', t.id), {
-      audioUrl: clean.slice(0, 2000),
-      updatedAt: serverTimestamp(),
-    });
-    invalidateAudioTracksCache();
-    setAudioTracks((prev) =>
-      prev.map((x) => (x.id === t.id ? { ...x, audioUrl: clean.slice(0, 2000) } : x)),
-    );
-    await writeAudit('audio.update', 'audio_track', t.id, `Updated MP3 URL for "${t.title}"`);
-    setEditingSongId(null);
-    setEditingSongUrl('');
-    showNotice(`Updated playable URL for "${t.title}".`);
   };
 
   const handleDeleteAudioTrack = async (t: CustomAudioTrack) => {
@@ -1198,47 +1203,53 @@ export function AdminDashboardView() {
             <select value={newTrackGradient} onChange={(e) => setNewTrackGradient(e.target.value)} className="w-full h-10 px-2 rounded-lg bg-neutral-50 dark:bg-[#18181D] border border-neutral-200 dark:border-neutral-800 text-xs">
               {GRADIENT_PRESETS.map((g) => <option key={g.label} value={g.value}>{g.label} Cover</option>)}
             </select>
-            {r2Configured === false && (
-              <div className="px-3 py-2 rounded-lg bg-amber-500/10 border border-amber-500/35 text-[11px] text-amber-600 dark:text-amber-300 flex items-start gap-2">
-                <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                <span>
-                  Cloudflare R2 keys Settings &gt; Secrets me missing hain. Direct file upload ke liye R2 keys add karein, ya upar direct <strong>https://...mp3</strong> link paste karein.
+            <div className="space-y-2">
+              <label className="w-full py-3.5 px-4 rounded-xl border-2 border-dashed border-[#C9A24B]/50 bg-[#C9A24B]/5 hover:bg-[#C9A24B]/10 transition-colors flex flex-col items-center justify-center gap-1.5 cursor-pointer text-center">
+                <Upload className="w-5 h-5 text-[#C9A24B]" />
+                <span className="text-xs font-semibold text-[#C9A24B]">
+                  {audioUploading
+                    ? 'Uploading Audio File…'
+                    : localPreviewName
+                      ? `Change Audio File (${localPreviewName})`
+                      : 'Upload Audio File (MP3, M4A, WAV · max 10MB)'}
                 </span>
-              </div>
-            )}
-
-            <input
-              value={newTrackAudioUrl}
-              onChange={(e) => {
-                setNewTrackAudioUrl(e.target.value);
-                setAudioFileUploadFailed(false);
-                setAudioFormError('');
-              }}
-              placeholder="Direct MP3/Audio URL (https://...)"
-              className="w-full h-10 px-3 rounded-lg bg-neutral-50 dark:bg-[#18181D] border border-neutral-200 dark:border-neutral-800 text-xs"
-            />
-            <div className="space-y-1.5">
-              <label className="inline-flex items-center gap-1.5 text-xs text-[#C9A24B] cursor-pointer hover:underline">
-                <Upload className="w-3.5 h-3.5" /> Or upload song to Cloudflare R2 (MP3, M4A, WAV &lt;10MB)
-                <input type="file" accept="audio/mp3,audio/m4a,audio/wav,audio/*" onChange={handleAudioFileUpload} className="hidden" />
+                <span className="text-[11px] text-neutral-500">
+                  Direct phone/computer se song file choose karein
+                </span>
+                <input
+                  type="file"
+                  accept="audio/mp3,audio/mpeg,audio/m4a,audio/mp4,audio/wav,audio/*"
+                  onChange={handleAudioFileUpload}
+                  disabled={audioUploading}
+                  className="hidden"
+                />
               </label>
+
               {audioUploadProgress !== null && (
-                <div className="w-full bg-neutral-200 dark:bg-neutral-800 rounded-full h-1.5 overflow-hidden">
-                  <div className="bg-[#C9A24B] h-full transition-all duration-200" style={{ width: `${audioUploadProgress}%` }} />
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px] text-neutral-500">
+                    <span>Uploading…</span>
+                    <span className="font-mono tabular-nums">{audioUploadProgress}%</span>
+                  </div>
+                  <div className="w-full bg-neutral-200 dark:bg-neutral-800 rounded-full h-1.5 overflow-hidden">
+                    <div className="bg-[#C9A24B] h-full transition-all duration-200" style={{ width: `${audioUploadProgress}%` }} />
+                  </div>
                 </div>
               )}
             </div>
 
-            {/* Before-Upload Song Preview Player */}
-            {(newTrackAudioUrl.trim() || localPreviewUrl) && (
-              <div className="space-y-1">
-                <p className="text-[11px] font-medium text-neutral-500">
-                  {newTrackAudioUrl.trim() && isValidRemoteAudioUrl(newTrackAudioUrl)
-                    ? 'Preview (Uploaded HTTPS URL Ready)'
-                    : audioFileUploadFailed
-                      ? 'Local Preview Only — Upload Failed (Not Saved)'
-                      : 'Preview Before Publish'}
-                </p>
+            {/* Song Preview & Check Player — always visible in Admin Panel */}
+            <div className="space-y-1.5">
+              <p className="text-[11px] font-medium text-neutral-500">
+                {newTrackAudioUrl.trim() && isValidRemoteAudioUrl(newTrackAudioUrl)
+                  ? 'Song Check Player (Upload Complete — Ready to Publish)'
+                  : audioFileUploadFailed
+                    ? 'Local Preview Player (Upload Failed — Not Saved)'
+                    : localPreviewUrl
+                      ? 'Song Check Player (Preview)'
+                      : 'Song Check Player'}
+              </p>
+              {newTrackAudioUrl.trim() || localPreviewUrl ? (
                 <AdminSongPreviewBar
                   title={newTrackTitle.trim() || localPreviewName || 'Song Preview'}
                   src={newTrackAudioUrl.trim() || localPreviewUrl}
@@ -1248,13 +1259,18 @@ export function AdminDashboardView() {
                   }
                   onError={(msg) => setAudioFormError(msg)}
                 />
-              </div>
-            )}
+              ) : (
+                <div className="rounded-xl border border-dashed border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#18181D] p-3 text-[11px] text-neutral-500 flex items-center gap-2">
+                  <Play className="w-3.5 h-3.5 text-[#C9A24B] shrink-0" />
+                  Upar se audio file upload karein, yahan Play karke check kar sakte hain.
+                </div>
+              )}
+            </div>
 
             {audioFormError && (
               <div className="px-3 py-2 rounded-lg bg-red-500/10 border border-red-500/30 text-[11px] text-red-500 flex items-center gap-1.5">
                 <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                {audioFormError}
+                <span>{audioFormError}</span>
               </div>
             )}
 
@@ -1305,27 +1321,26 @@ export function AdminDashboardView() {
                           <p className="text-[11px] text-neutral-500 truncate">
                             {t.artist} · {t.duration} · {t.category}
                           </p>
-                          {!hasValidUrl && (
+                          {!hasValidUrl ? (
                             <div className="mt-1 flex flex-wrap items-center gap-2">
                               <span className="text-[10px] text-red-500 inline-flex items-center gap-1">
                                 <AlertCircle className="w-3 h-3" />
-                                {t.audioUrl ? 'Song URL invalid' : 'No direct MP3 URL saved'}
+                                Audio file missing
                               </span>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditingSongId(editingSongId === t.id ? null : t.id);
-                                  setEditingSongUrl(t.audioUrl || '');
-                                }}
-                                className="text-[10px] font-semibold text-[#C9A24B] hover:underline"
-                              >
-                                {editingSongId === t.id ? 'Cancel' : 'Fix URL'}
-                              </button>
+                              <label className="text-[10px] font-semibold text-[#C9A24B] hover:underline cursor-pointer">
+                                {reuploadingSongId === t.id ? 'Uploading…' : 'Upload Audio'}
+                                <input
+                                  type="file"
+                                  accept="audio/mp3,audio/mpeg,audio/m4a,audio/mp4,audio/wav,audio/*"
+                                  onChange={(e) => void handleReuploadExistingSong(t, e)}
+                                  disabled={reuploadingSongId === t.id}
+                                  className="hidden"
+                                />
+                              </label>
                             </div>
-                          )}
-                          {hasValidUrl && (
+                          ) : (
                             <p className="text-[10px] text-emerald-600 dark:text-emerald-400 mt-0.5">
-                              Playable HTTPS URL ready
+                              Audio uploaded &amp; ready to play
                             </p>
                           )}
                         </div>
@@ -1349,24 +1364,6 @@ export function AdminDashboardView() {
                         </button>
                       </div>
                     </div>
-
-                    {editingSongId === t.id && (
-                      <div className="flex items-center gap-2 pt-1">
-                        <input
-                          value={editingSongUrl}
-                          onChange={(e) => setEditingSongUrl(e.target.value)}
-                          placeholder="Paste direct https://...mp3 URL"
-                          className="flex-1 h-9 px-3 rounded-lg bg-neutral-50 dark:bg-[#18181D] border border-neutral-200 dark:border-neutral-800 text-xs"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => void handleSaveExistingSongUrl(t)}
-                          className="h-9 px-3 rounded-lg gold-gradient-bg text-[#09090B] text-xs font-semibold"
-                        >
-                          Save
-                        </button>
-                      </div>
-                    )}
 
                     {isThisPlaying && hasValidUrl && (
                       <AdminSongPreviewBar

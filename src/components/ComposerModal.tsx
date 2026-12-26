@@ -192,10 +192,6 @@ export function ComposerModal({
   const [playingTrackId, setPlayingTrackId] = useState<string | null>(null);
   const [customTracks, setCustomTracks] = useState<AudioTrackItem[]>([]);
   const [audioError, setAudioError] = useState('');
-  const [storageReady, setStorageReady] = useState<{
-    cloudinary: boolean;
-    cloudflareR2: boolean;
-  } | null>(null);
 
   // AI & submission state
   const [aiBusy, setAiBusy] = useState(false);
@@ -269,21 +265,6 @@ export function ComposerModal({
       }
     };
   }, [step, facingMode, mode, storyType]);
-
-  // Check media storage configuration (Cloudflare R2 & Cloudinary) honestly from /api/health
-  useEffect(() => {
-    fetch('/api/health')
-      .then((res) => res.json())
-      .then((data: { integrations?: { cloudinary?: boolean; cloudflareR2?: boolean } }) => {
-        if (data?.integrations) {
-          setStorageReady({
-            cloudinary: Boolean(data.integrations.cloudinary),
-            cloudflareR2: Boolean(data.integrations.cloudflareR2),
-          });
-        }
-      })
-      .catch(() => {});
-  }, []);
 
   // Load live custom songs/audio managed from the platform catalog (refresh whenever audio sheet opens)
   useEffect(() => {
@@ -915,19 +896,6 @@ export function ComposerModal({
                 Choose Video
               </button>
             </div>
-
-            {storageReady && (!storageReady.cloudflareR2 || !storageReady.cloudinary) && (
-              <div className="mx-4 mb-2.5 px-3 py-2 rounded-xl bg-amber-500/15 border border-amber-400/35 text-[11px] text-amber-200 flex items-start gap-2">
-                <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                <span>
-                  {!storageReady.cloudflareR2 && !storageReady.cloudinary
-                    ? 'Video & photo uploads require adding Cloudflare R2 and Cloudinary keys in Settings > Secrets.'
-                    : !storageReady.cloudflareR2
-                      ? 'Video upload requires Cloudflare R2 keys (R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME, R2_PUBLIC_BASE_URL) in Settings > Secrets.'
-                      : 'Photo upload requires Cloudinary keys in Settings > Secrets.'}
-                </span>
-              </div>
-            )}
 
             {error && (
               <div className="mx-4 mb-2.5 px-3 py-2.5 rounded-xl bg-red-500/15 border border-red-400/40 text-[11px] text-red-200 flex items-start gap-2">
