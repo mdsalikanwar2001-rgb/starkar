@@ -43,6 +43,7 @@ import {
 import { useAuth } from '../contexts/AuthContext';
 import { OperationType, db, handleFirestoreError, storage } from '../lib/firebase';
 import { invalidateAudioTracksCache } from './ReelMediaPlayer';
+import { MigrationPanel } from './MigrationPanel';
 import { ref, uploadBytesResumable, getDownloadURL } from 'firebase/storage';
 import { compressImageFile, formatCompactNumber, formatRelativeTime } from '../lib/media';
 import type {
@@ -73,6 +74,7 @@ type AdminTab =
   | 'golden_star'
   | 'moderation'
   | 'settings'
+  | 'migration'
   | 'audit';
 
 const DEFAULT_UPI_QR = './assets/aistudio/IMG_20261224_231400_491ffd59.jpg';
@@ -642,6 +644,7 @@ export function AdminDashboardView() {
           { id: 'golden_star', label: `Golden Star (${pendingVerifications})` },
           { id: 'moderation', label: `Moderation (${openReports})` },
           { id: 'settings', label: 'App & QR Settings' },
+          { id: 'migration', label: 'SQL Migration & Verify' },
           { id: 'audit', label: 'Audit Logs' },
         ] as const).map((item) => (
           <button
@@ -1381,6 +1384,9 @@ export function AdminDashboardView() {
           </button>
         </div>
       )}
+
+      {/* ─── CLOUD SQL MIGRATION & VERIFY ─── */}
+      {tab === 'migration' && <MigrationPanel />}
 
       {/* ─── AUDIT LOGS ─── */}
       {tab === 'audit' && (

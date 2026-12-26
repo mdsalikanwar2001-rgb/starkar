@@ -7,6 +7,14 @@ import { GoogleGenAI } from '@google/genai';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
+import { requireAdmin, requireAuth, type AuthRequest } from './src/middleware/auth.ts';
+import {
+  getAllSqlCounts,
+  recordMigrationRun,
+  upsertMigrationBatch,
+  upsertSingleUser,
+  type CollectionKey,
+} from './src/db/sync.ts';
 
 dotenv.config();
 
@@ -392,6 +400,113 @@ app.post('/api/payments/webhook', (_req, res) => {
   res.status(501).json({
     error: 'Configure STRIPE_WEBHOOK_SECRET or RAZORPAY_WEBHOOK_SECRET to verify live payment webhooks.',
   });
+});
+
+// ─── Cloud SQL PostgreSQL Sync & Zero-Loss Migration API ──────────────────
+const MIGRATION_COLLECTIONS = [
+  'users',
+  'user_private',
+  'admin_roles',
+  'posts',
+  'reels',
+  'stories',
+  'audio_tracks',
+  'comments',
+  'likes',
+  'dislikes',
+  'follows',
+  'conversations',
+  'messages',
+  'notifications',
+  'subscription_plans',
+  'chat_themes',
+  'transactions',
+  'monetization_requests',
+  'golden_star_applications',
+  'reports',
+  'audit_logs',
+  'app_settings',
+] as const;
+
+const syncUserSchema = z.object({
+  profile: z.record(z.string(), z.unknown()).optional(),
+});
+
+app.post('/api/sql/users/sync', requireAuth, async (req: AuthRequest, res) => {
+  const parsed = syncUserSchema.safeParse(req.body || {});
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Invalid user payload' });
+  }
+  try {
+    const uid = req.user!.uid;
+    const email = req.user!.email ?? '';
+    const row = await upsertSingleUser(uid, email, parsed.data.profile);
+    return res.json({ ok: true, uid: row?.uid ?? uid });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Failed to sync user';
+    return res.status(500).json({ error: message });
+  }
+});
+
+app.get('/api/sql/counts', requireAdmin, async (_req: AuthRequest, res) => {
+  try {
+    const counts = await getAllSqlCounts();
+    return res.json({ ok: true, counts });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Failed to load counts';
+    return res.status(500).json({ error: message });
+  }
+});
+
+const migrateBatchSchema = z.object({
+  collection: z.enum(MIGRATION_COLLECTIONS),
+  items: z.array(z.record(z.string(), z.unknown())).max(200),
+});
+
+app.post(
+  '/api/sql/migrate/batch',
+  express.json({ limit: '6mb' }),
+  requireAdmin,
+  async (req: AuthRequest, res) => {
+    const parsed = migrateBatchSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid migration batch payload' });
+    }
+    try {
+      const written = await upsertMigrationBatch(
+        parsed.data.collection as CollectionKey,
+        parsed.data.items,
+      );
+      return res.json({ ok: true, collection: parsed.data.collection, written });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Migration batch failed';
+      return res.status(500).json({ error: message });
+    }
+  },
+);
+
+const migrateCompleteSchema = z.object({
+  sourceCounts: z.record(z.string(), z.number().int().min(0)),
+});
+
+app.post('/api/sql/migrate/complete', requireAdmin, async (req: AuthRequest, res) => {
+  const parsed = migrateCompleteSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Invalid completion payload' });
+  }
+  try {
+    const targetCounts = await getAllSqlCounts();
+    const runId = await recordMigrationRun(
+      req.user!.uid,
+      req.user!.email || 'admin',
+      parsed.data.sourceCounts,
+      targetCounts,
+    );
+    return res.json({ ok: true, runId, targetCounts });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Failed to finalize migration verification';
+    return res.status(500).json({ error: message });
+  }
 });
 
 async function startServer() {

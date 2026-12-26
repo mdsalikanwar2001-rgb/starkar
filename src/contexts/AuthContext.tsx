@@ -35,6 +35,7 @@ import {
   BOOTSTRAPPED_ADMIN_EMAILS,
   OperationType,
   auth,
+  authFetch,
   authPersistenceReady,
   db,
   googleProvider,
@@ -254,9 +255,32 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           const loadedProfile = snap.data() as PublicProfile;
           setProfile(loadedProfile);
           setProfileDocMissing(false);
-          // Backfill users/{uid} once per session for older accounts created before cloud mirror was added.
+          // Backfill users/{uid} & atomically sync to Cloud SQL PostgreSQL once per session.
           if (userDocCheckedRef.current !== uid) {
             userDocCheckedRef.current = uid;
+            void authFetch('/api/sql/users/sync', {
+              method: 'POST',
+              body: JSON.stringify({
+                profile: {
+                  username: loadedProfile.username || '',
+                  displayName: loadedProfile.displayName || '',
+                  bio: loadedProfile.bio || '',
+                  avatarUrl: loadedProfile.avatarUrl || '',
+                  coverUrl: loadedProfile.coverUrl || '',
+                  website: loadedProfile.website || '',
+                  location: loadedProfile.location || '',
+                  isPrivate: Boolean(loadedProfile.isPrivate),
+                  isGoldenStar: Boolean(loadedProfile.isGoldenStar),
+                  identityVerified: Boolean(loadedProfile.identityVerified),
+                  subscriptionTier: loadedProfile.subscriptionTier || 'free',
+                  followersCount: loadedProfile.followersCount ?? 0,
+                  followingCount: loadedProfile.followingCount ?? 0,
+                  postsCount: loadedProfile.postsCount ?? 0,
+                  reelsCount: loadedProfile.reelsCount ?? 0,
+                  status: loadedProfile.status || 'active',
+                },
+              }),
+            }).catch(() => {});
             const userDocRef = doc(db, 'users', uid);
             getDoc(userDocRef)
               .then((uSnap) => {
