@@ -102,9 +102,10 @@
         "autoTranslateMessages": { "type": "boolean" },
         "mentionsPrivacy": { "type": "string", "enum": ["everyone", "followers", "nobody"] },
         "hiddenCommentWords": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["uid", "language", "theme", "updatedAt"]
+      "required": ["uid", "updatedAt"]
     },
     "AdminRole": {
       "title": "AdminRole",

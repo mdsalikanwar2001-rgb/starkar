@@ -100,9 +100,9 @@ service cloud.firestore {
     }
 
     function isValidUserPrivateKeys(data) {
-      return data.keys().hasAll(['uid', 'language', 'theme', 'updatedAt'])
+      return data.keys().hasAll(['uid', 'updatedAt'])
         && data.keys().hasOnly([
-          'uid', 'email', 'phone', 'lockChatPinHash', 'language', 'theme',
+          'uid', 'email', 'phone', 'lockChatPinHash', 'language', 'theme', 'createdAt',
           'lastSeenPrivacy', 'readReceiptsEnabled', 'twoFactorEnabled',
           'savedLoginEnabled', 'passkeyEnabled', 'crossShareStories', 'crossShareReels',
           'crossSharePosts', 'syncProfilePic', 'syncMemories', 'syncMediaDevices',
@@ -144,8 +144,9 @@ service cloud.firestore {
         && isOptionalString(data, 'deletionRequestedAt', 40)
         && isOptionalString(data, 'sleepStart', 10)
         && isOptionalString(data, 'sleepEnd', 10)
-        && data.language in ['en', 'hi']
-        && data.theme in ['dark', 'light']
+        && (!('createdAt' in data) || data.createdAt is timestamp || isOptionalString(data, 'createdAt', 40))
+        && (!('language' in data) || data.language in ['en', 'hi'])
+        && (!('theme' in data) || data.theme in ['dark', 'light'])
         && (!('dailyTimeLimitMinutes' in data) || (data.dailyTimeLimitMinutes is number && data.dailyTimeLimitMinutes >= 0 && data.dailyTimeLimitMinutes <= 720))
         && (!('breakReminderMinutes' in data) || (data.breakReminderMinutes is number && data.breakReminderMinutes >= 0 && data.breakReminderMinutes <= 180));
     }
@@ -697,7 +698,8 @@ service cloud.firestore {
       allow update: if isValidId(userId)
         && (isOwner(userId) || isAdmin())
         && isValidUserPrivate(incoming())
-        && incoming().uid == existing().uid
+        && incoming().uid == userId
+        && (!('uid' in existing()) || incoming().uid == existing().uid)
         && incoming().updatedAt == request.time;
       allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
     }

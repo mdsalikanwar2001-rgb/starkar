@@ -1,10 +1,15 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import {
+  AuthCredential,
   ConfirmationResult,
+  GoogleAuthProvider,
   RecaptchaVerifier,
   User,
   createUserWithEmailAndPassword,
+  fetchSignInMethodsForEmail,
   getRedirectResult,
+  linkWithCredential,
+  linkWithPopup,
   onAuthStateChanged,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
@@ -63,6 +68,8 @@ interface AuthContextValue {
   signInWithGoogle: () => Promise<void>;
   signInWithGooglePopup: () => Promise<void>;
   signInWithGoogleRedirect: () => Promise<void>;
+  linkGoogleAccount: () => Promise<void>;
+  checkEmailExists: (email: string) => Promise<{ exists: boolean; methods: string[] }>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
   signUpWithEmail: (email: string, password: string, displayName: string) => Promise<void>;
   sendPhoneOtp: (phoneNumber: string, containerId: string) => Promise<void>;
@@ -148,6 +155,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const recaptchaRef = React.useRef<RecaptchaVerifier | null>(null);
   const phoneConfirmationRef = React.useRef<ConfirmationResult | null>(null);
   const userDocCheckedRef = React.useRef<string | null>(null);
+  const pendingGoogleCredRef = React.useRef<AuthCredential | null>(null);
 
   useEffect(() => {
     void testConnection();
@@ -279,6 +287,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           if (data.language) setLanguageState(data.language);
         } else {
           setPrivateData(null);
+          // Auto-initialize users_private for existing user accounts missing this doc
+          const defaultPrivate = {
+            uid,
+            email: (firebaseUser.email?.endsWith('@phone.starkar.app') ? '' : firebaseUser.email || '').slice(0, 160),
+            phone: (firebaseUser.phoneNumber || '').slice(0, 30),
+            language,
+            theme,
+            lastSeenPrivacy: 'everyone',
+            readReceiptsEnabled: true,
+            twoFactorEnabled: false,
+            blockedIds: [],
+            restrictedIds: [],
+            mutedIds: [],
+            closeFriendsIds: [],
+            savedPostIds: [],
+            updatedAt: serverTimestamp(),
+          };
+          setDoc(privateRef, defaultPrivate, { merge: true }).catch(() => {});
         }
       },
       (error) => {
@@ -358,6 +384,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // If the popup actually completed auth despite a transient COOP close error, proceed cleanly
       if (auth.currentUser) return;
       const firebaseErr = err as { code?: string; message?: string; customData?: { email?: string } };
+      if (firebaseErr?.code === 'auth/account-exists-with-different-credential') {
+        const cred = GoogleAuthProvider.credentialFromError(err as any);
+        if (cred) {
+          pendingGoogleCredRef.current = cred;
+        }
+      }
       console.error('[STARKAR Auth] Google popup sign-in failed:', {
         code: firebaseErr?.code,
         message: firebaseErr?.message,
@@ -384,6 +416,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await signInWithRedirect(auth, googleProvider);
     } catch (err: unknown) {
       const firebaseErr = err as { code?: string; message?: string; customData?: { email?: string } };
+      if (firebaseErr?.code === 'auth/account-exists-with-different-credential') {
+        const cred = GoogleAuthProvider.credentialFromError(err as any);
+        if (cred) {
+          pendingGoogleCredRef.current = cred;
+        }
+      }
       console.error('[STARKAR Auth] Google redirect sign-in failed:', {
         code: firebaseErr?.code,
         message: firebaseErr?.message,
@@ -444,12 +482,66 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const linkGoogleAccount = async () => {
+    if (!auth.currentUser) throw new Error('Must be signed in to link Google account.');
+    await linkWithPopup(auth.currentUser, googleProvider);
+  };
+
+  const checkEmailExists = async (email: string): Promise<{ exists: boolean; methods: string[] }> => {
+    const cleanEmail = email.trim();
+    if (!cleanEmail) return { exists: false, methods: [] };
+    try {
+      const methods = await fetchSignInMethodsForEmail(auth, cleanEmail);
+      return {
+        exists: methods.length > 0,
+        methods,
+      };
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/email-already-in-use') {
+        return { exists: true, methods: ['password'] };
+      }
+      return { exists: false, methods: [] };
+    }
+  };
+
   const signInWithEmail = async (email: string, password: string) => {
-    await signInWithEmailAndPassword(auth, email.trim(), password);
+    const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+    // Link pending Google credential if user had attempted Google sign-in previously
+    if (pendingGoogleCredRef.current && cred.user) {
+      try {
+        await linkWithCredential(cred.user, pendingGoogleCredRef.current);
+        pendingGoogleCredRef.current = null;
+        console.log('[STARKAR Auth] Successfully linked Google credential to existing Email account!');
+      } catch (linkErr) {
+        console.warn('[STARKAR Auth] Auto-link Google credential warning:', linkErr);
+      }
+    }
   };
 
   const signUpWithEmail = async (email: string, password: string, displayName: string) => {
-    const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+    const cleanEmail = email.trim();
+    // 1. FIRST check if this email already exists in Firebase Auth
+    try {
+      const methods = await fetchSignInMethodsForEmail(auth, cleanEmail);
+      if (methods && methods.length > 0) {
+        if (methods.includes('google.com') && !methods.includes('password')) {
+          const err = new Error('Aapne is Email se pehle Google se Login kiya tha, Google se Login karein.');
+          (err as { code?: string }).code = 'auth/account-exists-with-different-credential';
+          throw err;
+        }
+        const err = new Error('Is Email se Account pehle se bana hua hai! Please Login karein.');
+        (err as { code?: string }).code = 'auth/email-already-in-use';
+        throw err;
+      }
+    } catch (checkErr: unknown) {
+      const c = (checkErr as { code?: string })?.code || '';
+      if (c === 'auth/email-already-in-use' || c === 'auth/account-exists-with-different-credential') {
+        throw checkErr;
+      }
+    }
+
+    const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
     if (displayName.trim()) {
       await updateProfile(cred.user, { displayName: displayName.trim().slice(0, 60) });
     }
@@ -607,9 +699,47 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const uid = firebaseUser.uid;
     try {
       const ref = doc(db, 'users_private', uid);
-      const safePatch = { ...patch, updatedAt: serverTimestamp() };
-      delete (safePatch as { uid?: string }).uid;
-      await updateDoc(ref, safePatch);
+      const safePatch: Record<string, unknown> = { ...patch, updatedAt: serverTimestamp() };
+      delete safePatch.uid;
+
+      if (!privateData) {
+        // Document does not exist yet: write full valid document
+        const initialDoc = {
+          uid,
+          email: (firebaseUser.email?.endsWith('@phone.starkar.app') ? '' : firebaseUser.email || '').slice(0, 160),
+          phone: (firebaseUser.phoneNumber || '').slice(0, 30),
+          language,
+          theme,
+          lastSeenPrivacy: 'everyone',
+          readReceiptsEnabled: true,
+          twoFactorEnabled: false,
+          blockedIds: [],
+          restrictedIds: [],
+          mutedIds: [],
+          closeFriendsIds: [],
+          savedPostIds: [],
+          ...safePatch,
+          updatedAt: serverTimestamp(),
+        };
+        await setDoc(ref, initialDoc, { merge: true });
+      } else {
+        try {
+          await updateDoc(ref, safePatch);
+        } catch (upErr: unknown) {
+          // If updateDoc fails because doc was missing or partial update constraint, fallback to complete merge
+          const fallbackDoc = {
+            ...(privateData || {}),
+            email: (firebaseUser.email?.endsWith('@phone.starkar.app') ? '' : firebaseUser.email || '').slice(0, 160),
+            phone: (firebaseUser.phoneNumber || '').slice(0, 30),
+            language: privateData?.language || language,
+            theme: privateData?.theme || theme,
+            ...safePatch,
+            uid,
+            updatedAt: serverTimestamp(),
+          };
+          await setDoc(ref, fallbackDoc, { merge: true });
+        }
+      }
 
       const settingsMirror: Record<string, unknown> = {};
       if ('lastSeenPrivacy' in patch) settingsMirror.lastSeenPrivacy = patch.lastSeenPrivacy;
@@ -662,6 +792,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         signInWithGoogle,
         signInWithGooglePopup,
         signInWithGoogleRedirect,
+        linkGoogleAccount,
+        checkEmailExists,
         signInWithEmail,
         signUpWithEmail,
         sendPhoneOtp,

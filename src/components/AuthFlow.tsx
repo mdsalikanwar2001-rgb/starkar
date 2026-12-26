@@ -28,6 +28,7 @@ export function AuthFlow() {
     signInWithGoogle,
     signInWithGooglePopup,
     signInWithGoogleRedirect,
+    checkEmailExists,
     signInWithEmail,
     signUpWithEmail,
     sendResetEmail,
@@ -51,6 +52,7 @@ export function AuthFlow() {
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [actionPrompt, setActionPrompt] = useState<'none' | 'go_to_login' | 'go_to_signup' | 'go_to_google'>('none');
   const [googleFallback, setGoogleFallback] = useState<'none' | 'redirect' | 'popup'>('none');
   const [notice, setNotice] = useState('');
 
@@ -133,7 +135,8 @@ export function AuthFlow() {
       rawMsg.includes('auth/account-exists-with-different-credential')
     ) {
       setGoogleFallback('none');
-      return `An account already exists with this email using a different sign-in method. (${code || 'auth/account-exists-with-different-credential'})`;
+      setActionPrompt('go_to_google');
+      return 'Aapne is Email se pehle Google se Login kiya tha, Google se Login karein.';
     }
     if (
       code === 'auth/network-request-failed' ||
@@ -163,19 +166,26 @@ export function AuthFlow() {
       return `Invalid Firebase API key configuration. (${code || 'auth/invalid-api-key'})`;
     }
     if (
+      code === 'auth/user-not-found' ||
+      rawMsg.includes('auth/user-not-found')
+    ) {
+      setGoogleFallback('none');
+      setActionPrompt('go_to_signup');
+      return 'Is Email se koi Account nahi hai, pehle Sign Up karein.';
+    }
+    if (
       code === 'auth/invalid-credential' ||
       code === 'auth/wrong-password' ||
-      code === 'auth/user-not-found' ||
       rawMsg.includes('auth/invalid-credential') ||
-      rawMsg.includes('auth/wrong-password') ||
-      rawMsg.includes('auth/user-not-found')
+      rawMsg.includes('auth/wrong-password')
     ) {
       setGoogleFallback('none');
       return 'Invalid email or password.';
     }
     if (code === 'auth/email-already-in-use' || rawMsg.includes('auth/email-already-in-use')) {
       setGoogleFallback('none');
-      return 'This email is already registered. Please sign in instead.';
+      setActionPrompt('go_to_login');
+      return 'Is Email se Account pehle se bana hua hai! Please Login karein.';
     }
     if (code === 'auth/weak-password' || rawMsg.includes('auth/weak-password')) {
       setGoogleFallback('none');
@@ -204,6 +214,7 @@ export function AuthFlow() {
   const handleGoogle = async () => {
     setError('');
     setNotice('');
+    setActionPrompt('none');
     setGoogleFallback('none');
     setBusy(true);
     try {
@@ -218,6 +229,7 @@ export function AuthFlow() {
   const handleGooglePopup = async () => {
     setError('');
     setNotice('');
+    setActionPrompt('none');
     setGoogleFallback('none');
     setBusy(true);
     try {
@@ -231,6 +243,7 @@ export function AuthFlow() {
 
   const handleGoogleRedirect = async () => {
     setError('');
+    setActionPrompt('none');
     setGoogleFallback('none');
     setNotice('Redirecting to Google Sign-In...');
     setBusy(true);
@@ -247,12 +260,67 @@ export function AuthFlow() {
     e.preventDefault();
     setError('');
     setNotice('');
+    setActionPrompt('none');
     setBusy(true);
+    const cleanEmail = email.trim();
+
     try {
-      const cleanEmail = email.trim();
       if (mode === 'login') {
-        await signInWithEmail(cleanEmail, password);
+        try {
+          await signInWithEmail(cleanEmail, password);
+        } catch (loginErr: unknown) {
+          const errCode = (loginErr as { code?: string })?.code || '';
+          if (errCode === 'auth/user-not-found') {
+            setActionPrompt('go_to_signup');
+            setError('Is Email se koi Account nahi hai, pehle Sign Up karein.');
+            return;
+          }
+          if (errCode === 'auth/invalid-credential') {
+            try {
+              const res = await checkEmailExists(cleanEmail);
+              if (!res.exists || res.methods.length === 0) {
+                setActionPrompt('go_to_signup');
+                setError('Is Email se koi Account nahi hai, pehle Sign Up karein.');
+                return;
+              } else if (res.methods.includes('google.com') && !res.methods.includes('password')) {
+                setActionPrompt('go_to_google');
+                setError('Aapne is Email se pehle Google se Login kiya tha, Google se Login karein.');
+                return;
+              }
+            } catch {
+              // fallback to standard invalid credential
+            }
+          }
+          throw loginErr;
+        }
       } else if (mode === 'signup') {
+        // 1. FIRST check if this email already exists in Firebase Auth
+        try {
+          const res = await checkEmailExists(cleanEmail);
+          if (res.exists && res.methods.length > 0) {
+            if (res.methods.includes('google.com') && !res.methods.includes('password')) {
+              setActionPrompt('go_to_google');
+              setError('Aapne is Email se pehle Google se Login kiya tha, Google se Login karein.');
+              return;
+            }
+            setActionPrompt('go_to_login');
+            setError('Is Email se Account pehle se bana hua hai! Please Login karein.');
+            return;
+          }
+        } catch (checkErr: unknown) {
+          const checkCode = (checkErr as { code?: string })?.code || '';
+          if (checkCode === 'auth/email-already-in-use') {
+            setActionPrompt('go_to_login');
+            setError('Is Email se Account pehle se bana hua hai! Please Login karein.');
+            return;
+          }
+          if (checkCode === 'auth/account-exists-with-different-credential') {
+            setActionPrompt('go_to_google');
+            setError('Aapne is Email se pehle Google se Login kiya tha, Google se Login karein.');
+            return;
+          }
+        }
+
         await signUpWithEmail(cleanEmail, password, displayName);
       } else if (mode === 'forgot') {
         await sendResetEmail(cleanEmail);
@@ -578,8 +646,51 @@ export function AuthFlow() {
 
           {error && (
             <div className="mb-5 text-xs text-red-600 dark:text-red-400 bg-red-500/10 border border-red-500/25 rounded-lg p-3.5 leading-relaxed space-y-2.5">
-              <p>{error}</p>
-              {googleFallback === 'redirect' && (
+              <p className="font-medium">{error}</p>
+              {actionPrompt === 'go_to_login' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError('');
+                    setActionPrompt('none');
+                    setMode('login');
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#C9A24B] text-[#09090B] text-xs font-semibold hover:opacity-90 transition-opacity"
+                >
+                  Login pe jayein
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              )}
+              {actionPrompt === 'go_to_signup' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError('');
+                    setActionPrompt('none');
+                    setMode('signup');
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#C9A24B] text-[#09090B] text-xs font-semibold hover:opacity-90 transition-opacity"
+                >
+                  Sign Up pe jayein
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              )}
+              {actionPrompt === 'go_to_google' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError('');
+                    setActionPrompt('none');
+                    void handleGoogle();
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#C9A24B] text-[#09090B] text-xs font-semibold hover:opacity-90 transition-opacity"
+                >
+                  <GoldenStarSvg className="w-3.5 h-3.5" />
+                  Google se Login karein
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              )}
+              {googleFallback === 'redirect' && actionPrompt === 'none' && (
                 <button
                   type="button"
                   onClick={handleGoogleRedirect}
@@ -590,7 +701,7 @@ export function AuthFlow() {
                   <ArrowRight className="w-3 h-3" />
                 </button>
               )}
-              {googleFallback === 'popup' && (
+              {googleFallback === 'popup' && actionPrompt === 'none' && (
                 <button
                   type="button"
                   onClick={handleGooglePopup}
@@ -629,21 +740,21 @@ export function AuthFlow() {
           {mode === 'welcome' && (
             <div className="space-y-2.5">
               <button
-                onClick={() => { setError(''); setNotice(''); setMode('login'); }}
+                onClick={() => { setError(''); setNotice(''); setActionPrompt('none'); setMode('login'); }}
                 className="w-full h-11 rounded-xl border border-[#C9A24B]/50 text-sm font-medium flex items-center justify-center gap-2 hover:bg-[#C9A24B]/10 transition-colors"
               >
                 <Mail className="w-4 h-4 text-[#C9A24B]" />
                 {t('signInEmail')}
               </button>
               <button
-                onClick={() => { setError(''); setMode('signup'); }}
+                onClick={() => { setError(''); setActionPrompt('none'); setMode('signup'); }}
                 className="w-full h-11 rounded-xl border border-neutral-200 dark:border-neutral-800 text-sm font-medium text-neutral-600 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white hover:border-neutral-400 dark:hover:border-neutral-600 transition-colors"
               >
                 {t('createAccount')} (Email)
               </button>
               <div className="flex items-center justify-end pt-1">
                 <button
-                  onClick={() => { setError(''); setMode('forgot'); }}
+                  onClick={() => { setError(''); setActionPrompt('none'); setMode('forgot'); }}
                   className="text-xs font-medium text-[#C9A24B] hover:underline"
                 >
                   Forgot Password?
@@ -715,15 +826,15 @@ export function AuthFlow() {
               <div className="flex items-center justify-between text-xs pt-1">
                 {mode === 'login' ? (
                   <>
-                    <button type="button" onClick={() => setMode('forgot')} className="text-neutral-500 hover:text-[#C9A24B]">
+                    <button type="button" onClick={() => { setError(''); setActionPrompt('none'); setMode('forgot'); }} className="text-neutral-500 hover:text-[#C9A24B]">
                       Forgot password?
                     </button>
-                    <button type="button" onClick={() => setMode('signup')} className="text-[#C9A24B] font-medium">
+                    <button type="button" onClick={() => { setError(''); setActionPrompt('none'); setMode('signup'); }} className="text-[#C9A24B] font-medium">
                       Create account
                     </button>
                   </>
                 ) : (
-                  <button type="button" onClick={() => setMode('login')} className="text-[#C9A24B] font-medium">
+                  <button type="button" onClick={() => { setError(''); setActionPrompt('none'); setMode('login'); }} className="text-[#C9A24B] font-medium">
                     Back to Sign In
                   </button>
                 )}
