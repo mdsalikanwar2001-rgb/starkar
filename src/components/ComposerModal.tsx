@@ -56,7 +56,8 @@ import {
   stopAudioPreview,
   type AudioTrackItem,
 } from '../lib/audioCatalog';
-import { OperationType, db, handleFirestoreError } from '../lib/firebase';
+import { OperationType, db, handleFirestoreError, storage } from '../lib/firebase';
+import { ref, uploadBytesResumable, getDownloadURL } from 'firebase/storage';
 import { compressImageFile, extractHashtags } from '../lib/media';
 import type { CustomAudioTrack, NavRoute, Reel } from '../lib/types';
 
@@ -127,6 +128,8 @@ export function ComposerModal({
   const [mediaUrls, setMediaUrls] = useState<string[]>([]);
   const [coverUrl, setCoverUrl] = useState('');
   const [editingDraftId, setEditingDraftId] = useState<string | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [activeMediaType, setActiveMediaType] = useState<'image' | 'video'>('image');
 
   // Gallery picker UI state
   const [uploadedLibrary, setUploadedLibrary] = useState<string[]>([]);
@@ -324,18 +327,55 @@ export function ComposerModal({
     if (!files.length) return;
     setError('');
     try {
-      const results = await Promise.all(files.map((f) => compressImageFile(f, 920, 0.72)));
-      setUploadedLibrary((prev) => [...results, ...prev].slice(0, 24));
-      if (mode === 'post') {
-        setMediaUrls((prev) => (multiSelect ? [...prev, ...results].slice(0, 4) : results.slice(0, 4)));
+      const firstFile = files[0];
+      if (firstFile.type.startsWith('video/')) {
+        if (firstFile.size > 50 * 1024 * 1024) {
+          setError('Video size must be under 50MB.');
+          return;
+        }
+        setUploadProgress(0);
+        setActiveMediaType('video');
+        const fileRef = ref(storage, `reels/${Date.now()}_${firstFile.name}`);
+        const uploadTask = uploadBytesResumable(fileRef, firstFile);
+        uploadTask.on(
+          'state_changed',
+          (snapshot) => {
+            const p = (snapshot.bytesTransferred / snapshot.totalBytes) * 100;
+            setUploadProgress(Math.round(p));
+          },
+          (err) => {
+            console.error('Video upload error:', err);
+            setUploadProgress(null);
+            setError('Video upload failed.');
+          },
+          async () => {
+            try {
+              const downloadUrl = await getDownloadURL(uploadTask.snapshot.ref);
+              setMediaUrls([downloadUrl]);
+              setCoverUrl(downloadUrl);
+              setUploadProgress(null);
+              setStep('details');
+            } catch {
+              setUploadProgress(null);
+              setError('Could not get video URL.');
+            }
+          }
+        );
       } else {
-        setMediaUrls([results[0]]);
-        setCoverUrl(results[0]);
-        if (mode === 'story') setStoryType('photo');
+        setActiveMediaType('image');
+        const results = await Promise.all(files.map((f) => compressImageFile(f, 920, 0.72)));
+        setUploadedLibrary((prev) => [...results, ...prev].slice(0, 24));
+        if (mode === 'post') {
+          setMediaUrls((prev) => (multiSelect ? [...prev, ...results].slice(0, 4) : results.slice(0, 4)));
+        } else {
+          setMediaUrls([results[0]]);
+          setCoverUrl(results[0]);
+          if (mode === 'story') setStoryType('photo');
+        }
+        setStep('details');
       }
-      setStep('details');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to process image.');
+      setError(err instanceof Error ? err.message : 'Unable to process media.');
     }
   };
 
@@ -516,7 +556,7 @@ export function ComposerModal({
             authorAvatarUrl: profile.avatarUrl || '',
             authorIsGoldenStar: Boolean(profile.isGoldenStar),
             mediaUrl: activeMedia,
-            mediaType: 'image',
+            mediaType: activeMediaType,
             likesCount: 0,
             commentsCount: 0,
             sharesCount: 0,
@@ -603,7 +643,7 @@ export function ComposerModal({
       <input
         ref={fileInputRef}
         type="file"
-        accept="image/*"
+        accept="image/*,video/*"
         multiple={mode === 'post'}
         onChange={handleFileChange}
         className="hidden"
@@ -617,6 +657,14 @@ export function ComposerModal({
       />
 
       <div className="relative w-full h-full sm:h-[90vh] sm:max-w-[440px] sm:rounded-[28px] overflow-hidden flex flex-col bg-[#0B0B0E] text-white shadow-2xl border border-white/10">
+        {uploadProgress !== null && (
+          <div className="absolute inset-0 z-50 bg-black/80 flex flex-col items-center justify-center p-6 space-y-4">
+            <p className="text-sm font-semibold text-[#E7C97A]">Uploading video... {uploadProgress}%</p>
+            <div className="w-full max-w-xs bg-neutral-800 rounded-full h-2 overflow-hidden border border-white/10">
+              <div className="bg-[#C9A24B] h-full transition-all duration-200" style={{ width: `${uploadProgress}%` }} />
+            </div>
+          </div>
+        )}
         {notice && (
           <div className="absolute top-16 left-1/2 -translate-x-1/2 z-40 px-3.5 py-2 rounded-full bg-[#C9A24B] text-[#09090B] text-[11px] font-semibold shadow-lg whitespace-nowrap">
             {notice}

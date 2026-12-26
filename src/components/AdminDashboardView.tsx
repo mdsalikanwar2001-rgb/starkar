@@ -40,7 +40,8 @@ import {
   YAxis,
 } from 'recharts';
 import { useAuth } from '../contexts/AuthContext';
-import { OperationType, db, handleFirestoreError } from '../lib/firebase';
+import { OperationType, db, handleFirestoreError, storage } from '../lib/firebase';
+import { ref, uploadBytesResumable, getDownloadURL } from 'firebase/storage';
 import { compressImageFile, formatCompactNumber, formatRelativeTime } from '../lib/media';
 import type {
   AppSettings,
@@ -358,21 +359,42 @@ export function AdminDashboardView() {
   };
 
   // ─── Audio / Songs Library Controls ─────────────────────────────
+  const [audioUploadProgress, setAudioUploadProgress] = useState<number | null>(null);
+
   const handleAudioFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 140000) {
-      showNotice('Small audio clips (<140KB) upload directly. For full songs, paste a direct MP3 URL.');
+    if (file.size > 2 * 1024 * 1024) {
+      showNotice('File 2MB se bada hai, please 30 sec ka clip ya MP3 URL use karein.');
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setNewTrackAudioUrl(reader.result);
-        showNotice('Audio file attached! Click Add Song to publish.');
+    setAudioUploadProgress(0);
+    const fileRef = ref(storage, `audio_tracks/${Date.now()}_${file.name}`);
+    const uploadTask = uploadBytesResumable(fileRef, file);
+
+    uploadTask.on(
+      'state_changed',
+      (snapshot) => {
+        const progress = (snapshot.bytesTransferred / snapshot.totalBytes) * 100;
+        setAudioUploadProgress(Math.round(progress));
+      },
+      (error) => {
+        console.error('Audio upload error:', error);
+        setAudioUploadProgress(null);
+        showNotice('Audio upload failed. Please try again.');
+      },
+      async () => {
+        try {
+          const downloadUrl = await getDownloadURL(uploadTask.snapshot.ref);
+          setNewTrackAudioUrl(downloadUrl);
+          setAudioUploadProgress(null);
+          showNotice('Audio uploaded successfully!');
+        } catch {
+          setAudioUploadProgress(null);
+          showNotice('Could not get audio download URL.');
+        }
       }
-    };
-    reader.readAsDataURL(file);
+    );
   };
 
   const handleAddAudioTrack = async (e: React.FormEvent) => {
@@ -1043,10 +1065,17 @@ export function AdminDashboardView() {
               {GRADIENT_PRESETS.map((g) => <option key={g.label} value={g.value}>{g.label} Cover</option>)}
             </select>
             <input value={newTrackAudioUrl} onChange={(e) => setNewTrackAudioUrl(e.target.value)} placeholder="Optional MP3/Audio URL (https://...)" className="w-full h-10 px-3 rounded-lg bg-neutral-50 dark:bg-[#18181D] border border-neutral-200 dark:border-neutral-800 text-xs" />
-            <label className="inline-flex items-center gap-1.5 text-xs text-[#C9A24B] cursor-pointer hover:underline">
-              <Upload className="w-3.5 h-3.5" /> Or upload short audio clip (&lt;140KB)
-              <input type="file" accept="audio/*" onChange={handleAudioFileUpload} className="hidden" />
-            </label>
+            <div className="space-y-1.5">
+              <label className="inline-flex items-center gap-1.5 text-xs text-[#C9A24B] cursor-pointer hover:underline">
+                <Upload className="w-3.5 h-3.5" /> Or upload audio clip (&lt;2MB)
+                <input type="file" accept="audio/mp3,audio/m4a,audio/wav,audio/*" onChange={handleAudioFileUpload} className="hidden" />
+              </label>
+              {audioUploadProgress !== null && (
+                <div className="w-full bg-neutral-200 dark:bg-neutral-800 rounded-full h-1.5 overflow-hidden">
+                  <div className="bg-[#C9A24B] h-full transition-all duration-200" style={{ width: `${audioUploadProgress}%` }} />
+                </div>
+              )}
+            </div>
             <label className="flex items-center gap-2 text-xs">
               <input type="checkbox" checked={newTrackTrending} onChange={(e) => setNewTrackTrending(e.target.checked)} className="accent-[#C9A24B]" />
               Show in Trending tab

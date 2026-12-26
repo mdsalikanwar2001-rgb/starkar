@@ -693,14 +693,12 @@ service cloud.firestore {
       allow create: if isValidId(userId)
         && isOwner(userId)
         && isValidUserPrivate(incoming())
-        && incoming().uid == userId
-        && incoming().updatedAt == request.time;
+        && incoming().uid == userId;
       allow update: if isValidId(userId)
         && (isOwner(userId) || isAdmin())
         && isValidUserPrivate(incoming())
         && incoming().uid == userId
-        && (!('uid' in existing()) || incoming().uid == existing().uid)
-        && incoming().updatedAt == request.time;
+        && (!('uid' in existing()) || incoming().uid == existing().uid);
       allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
     }
 
@@ -710,13 +708,11 @@ service cloud.firestore {
       allow create: if isValidId(userId)
         && isOwner(userId)
         && isValidUserAccount(incoming())
-        && incoming().uid == userId
-        && incoming().updatedAt == request.time;
+        && incoming().uid == userId;
       allow update: if isValidId(userId)
         && (isOwner(userId) || isAdmin())
         && isValidUserAccount(incoming())
-        && incoming().uid == existing().uid
-        && incoming().updatedAt == request.time;
+        && incoming().uid == existing().uid;
       allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
     }
 
@@ -921,7 +917,7 @@ service cloud.firestore {
         && incoming().createdAt == request.time;
       allow update: if isValidId(followId) && isSignedIn()
         && isValidFollow(incoming())
-        && (existing().followingId == request.auth.uid || isAdmin())
+        && (existing().followerId == request.auth.uid || existing().followingId == request.auth.uid || isAdmin())
         && incoming().followerId == existing().followerId
         && incoming().followingId == existing().followingId
         && incoming().diff(existing()).affectedKeys().hasOnly(['status']);
