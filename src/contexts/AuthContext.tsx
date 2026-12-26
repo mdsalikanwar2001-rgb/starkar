@@ -521,12 +521,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const clearAuthError = () => setAuthError(null);
   const clearGoogleOAuthUrl = () => setGoogleOAuthUrl(null);
 
-  const getOAuthRedirectUrl = (): string | undefined => {
-    if (typeof window === 'undefined') return undefined;
-    if (window.location.hostname === 'mdsalikanwar2001-rgb.github.io') {
-      return 'https://mdsalikanwar2001-rgb.github.io/starkar/';
-    }
-    return `${window.location.origin}${window.location.pathname}`;
+  const GITHUB_PAGES_REDIRECT_URL = 'https://mdsalikanwar2001-rgb.github.io/starkar/';
+
+  const getOAuthRedirectUrl = (): string => {
+    return GITHUB_PAGES_REDIRECT_URL;
   };
 
   const startGoogleOAuth = async () => {
@@ -593,10 +591,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   ): Promise<{ needsConfirmation?: boolean }> => {
     setAuthError(null);
     const supabase = await ensureSupabase();
-    const emailRedirectTo =
-      typeof window !== 'undefined'
-        ? `${window.location.origin}${window.location.pathname}`
-        : undefined;
+    const emailRedirectTo = GITHUB_PAGES_REDIRECT_URL;
     const { data, error } = await supabase.auth.signUp({
       email: email.trim(),
       password,
@@ -658,10 +653,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const sendResetEmail = async (email: string) => {
     const supabase = await ensureSupabase();
-    const redirectTo =
-      typeof window !== 'undefined'
-        ? `${window.location.origin}${window.location.pathname}`
-        : undefined;
+    const redirectTo = GITHUB_PAGES_REDIRECT_URL;
     const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
       redirectTo,
     });
