@@ -6,7 +6,7 @@ export interface VersionInfo {
   updatedAt?: string;
 }
 
-export const APP_VERSION = '1.0.1';
+export const APP_VERSION = '1.0.5';
 export const VERSION_STORAGE_KEY = 'starkar_app_version';
 
 export function compareSemver(remote: string, local: string): number {

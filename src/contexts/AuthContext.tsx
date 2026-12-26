@@ -173,7 +173,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         let { data: sessionRes, error: sessionErr } = await supabase.auth.getSession();
         if (!active) return;
 
-        // Ensure PKCE ?code=... from Google redirect is exchanged if not already completed
+        // Ensure PKCE ?code=... from Google redirect is exchanged if detectSessionInUrl did not finish yet
         if (!sessionRes.session && typeof window !== 'undefined') {
           const params = new URLSearchParams(window.location.search);
           const pkceCode = params.get('code');
@@ -181,12 +181,42 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             const exchanged = await supabase.auth.exchangeCodeForSession(pkceCode);
             if (!active) return;
             if (exchanged.error) {
-              console.error('[STARKAR Auth] PKCE code exchange error:', exchanged.error.message);
-              setAuthError(exchanged.error);
+              // Check if detectSessionInUrl already completed in the background
+              const retrySession = await supabase.auth.getSession();
+              if (retrySession.data.session) {
+                sessionRes = retrySession.data;
+                sessionErr = null;
+              } else {
+                const msg = exchanged.error.message || '';
+                console.error('[STARKAR Auth] PKCE code exchange error:', msg);
+                setAuthError(
+                  /code verifier/i.test(msg)
+                    ? new Error('Google sign-in session expired or started from another tab. Tap Continue with Google again.')
+                    : exchanged.error,
+                );
+              }
             } else {
               sessionRes = { session: exchanged.data.session };
               sessionErr = null;
             }
+          }
+        }
+
+        // Always strip OAuth ?code= / ?state= / hash tokens after resolution so refresh never retries a dead code
+        if (
+          typeof window !== 'undefined' &&
+          (window.location.search.includes('code=') ||
+            window.location.search.includes('state=') ||
+            window.location.hash.includes('access_token='))
+        ) {
+          try {
+            const cleanUrl = new URL(window.location.href);
+            cleanUrl.searchParams.delete('code');
+            cleanUrl.searchParams.delete('state');
+            cleanUrl.hash = '';
+            window.history.replaceState(null, '', cleanUrl.pathname + cleanUrl.search);
+          } catch {
+            // ignore
           }
         }
 
@@ -205,18 +235,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setProfileLoaded(true);
         } else {
           setProfileLoaded(false);
-          // Clean PKCE ?code= / hash tokens once session is resolved
-          if (typeof window !== 'undefined' && (window.location.search.includes('code=') || window.location.hash.includes('access_token='))) {
-            try {
-              const cleanUrl = new URL(window.location.href);
-              cleanUrl.searchParams.delete('code');
-              cleanUrl.searchParams.delete('state');
-              cleanUrl.hash = '';
-              window.history.replaceState(null, '', cleanUrl.pathname + cleanUrl.search);
-            } catch {
-              // ignore
-            }
-          }
         }
         setAuthReady(true);
 

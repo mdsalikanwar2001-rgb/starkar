@@ -89,7 +89,15 @@ create policy "Public read for public collections"
     or collection like 'posts/%'
     or collection like 'reels/%'
     or collection like 'stories/%'
-    or (auth.role() = 'authenticated')
+    or (
+      auth.role() = 'authenticated'
+      and (
+        collection not in ('users_private', 'admins')
+        or owner_id = auth.uid()::text
+        or id = auth.uid()::text
+        or public.is_starkar_admin()
+      )
+    )
   );
 
 drop policy if exists "Authenticated insert own or admin" on public.app_documents;

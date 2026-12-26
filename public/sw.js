@@ -1,12 +1,12 @@
-const CACHE_NAME = 'starkar-v7';
+const CACHE_NAME = 'starkar-v8';
 const PRECACHE_URLS = [
-  '/starkar/',
-  '/starkar/index.html',
-  '/starkar/offline.html',
-  '/starkar/manifest.webmanifest',
-  '/starkar/icons/icon-192.png',
-  '/starkar/icons/icon-512.png',
-  '/starkar/icons/maskable-512.png',
+  './',
+  './index.html',
+  './offline.html',
+  './manifest.webmanifest',
+  './icons/icon-192.png',
+  './icons/icon-512.png',
+  './icons/maskable-512.png',
 ];
 
 const STATIC_EXTENSIONS = [
@@ -63,8 +63,9 @@ function shouldBypassCompletely(url) {
     return !FONT_HOSTS.has(host);
   }
 
-  // For same-origin, only handle requests inside /starkar/
-  if (!path.startsWith('/starkar/')) {
+  // Only handle same-origin requests within this Service Worker's scope
+  const scopePath = new URL(self.registration.scope).pathname;
+  if (!path.startsWith(scopePath)) {
     return true;
   }
 

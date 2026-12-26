@@ -11,8 +11,8 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="STARKAR" />
     <meta name="format-detection" content="telephone=no" />
-    <link rel="manifest" href="/starkar/manifest.webmanifest" />
-    <link rel="apple-touch-icon" href="/starkar/icons/icon-192.png" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="./icons/icon-192.png" />
     <link rel="icon" type="image/svg+xml" href="./icon.svg" />
     <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
     <meta property="og:title" content="STARKAR — Your Identity. Your Stardom." />
@@ -30,7 +30,7 @@
       if ('serviceWorker' in navigator) {
         window.addEventListener('load', () => {
           navigator.serviceWorker
-            .register('/starkar/sw.js', { scope: '/starkar/', updateViaCache: 'none' })
+            .register('./sw.js', { updateViaCache: 'none' })
             .then((reg) => {
               reg.update().catch(() => {});
             })
