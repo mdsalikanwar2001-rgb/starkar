@@ -8,6 +8,7 @@ import {
   Palette,
   Plus,
   QrCode,
+  RefreshCw,
   Shield,
   Sparkles,
   Trash2,
@@ -41,6 +42,7 @@ import {
 } from 'recharts';
 import { useAuth } from '../contexts/AuthContext';
 import { OperationType, db, handleFirestoreError, storage } from '../lib/firebase';
+import { invalidateAudioTracksCache } from './ReelMediaPlayer';
 import { ref, uploadBytesResumable, getDownloadURL } from 'firebase/storage';
 import { compressImageFile, formatCompactNumber, formatRelativeTime } from '../lib/media';
 import type {
@@ -139,6 +141,8 @@ export function AdminDashboardView() {
     monetizationAnnouncement: '',
   });
   const [notice, setNotice] = useState('');
+  const [loadingData, setLoadingData] = useState(true);
+  const [refreshingData, setRefreshingData] = useState(false);
 
   const showNotice = (msg: string) => {
     setNotice(msg);
@@ -158,58 +162,69 @@ export function AdminDashboardView() {
     });
   };
 
-  useEffect(() => {
+  const loadAll = async (isManual = false) => {
     if (!isAdmin) return;
-    const loadAll = async () => {
-      try {
-        const [uSnap, pSnap, rSnap, sSnap, aSnap, repSnap, txSnap, logSnap, plSnap, setSnap, audSnap, thSnap, monSnap] =
-          await Promise.all([
-            getDocs(query(collection(db, 'profiles'), limit(100))),
-            getDocs(query(collection(db, 'posts'), orderBy('createdAt', 'desc'), limit(80))),
-            getDocs(query(collection(db, 'reels'), orderBy('createdAt', 'desc'), limit(80))),
-            getDocs(query(collection(db, 'stories'), orderBy('createdAt', 'desc'), limit(60))),
-            getDocs(query(collection(db, 'golden_star_applications'), orderBy('createdAt', 'desc'), limit(50))),
-            getDocs(query(collection(db, 'reports'), orderBy('createdAt', 'desc'), limit(50))),
-            getDocs(query(collection(db, 'transactions'), orderBy('createdAt', 'desc'), limit(80))),
-            getDocs(query(collection(db, 'audit_logs'), orderBy('createdAt', 'desc'), limit(50))),
-            getDocs(query(collection(db, 'subscription_plans'), orderBy('sortOrder', 'asc'), limit(15))),
-            getDoc(doc(db, 'app_settings', 'global')),
-            getDocs(query(collection(db, 'audio_tracks'), limit(60))),
-            getDocs(query(collection(db, 'chat_themes'), limit(40))),
-            getDocs(query(collection(db, 'monetization_requests'), orderBy('createdAt', 'desc'), limit(60))),
-          ]);
-        setUsers(uSnap.docs.map((d) => d.data() as PublicProfile));
-        setPosts(pSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Post, 'id'>) })));
-        setReels(rSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Reel, 'id'>) })));
-        setStories(sSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Story, 'id'>) })));
-        setApplications(aSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<GoldenStarApplication, 'id'>) })));
-        setReports(repSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ModerationReport, 'id'>) })));
-        setTransactions(txSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<TransactionRecord, 'id'>) })));
-        setMonetizationRequests(monSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<MonetizationRequest, 'id'>) })));
-        setAuditLogs(logSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AuditLogItem, 'id'>) })));
-        setAudioTracks(audSnap.docs.map((d) => ({ ...(d.data() as CustomAudioTrack), id: d.id })));
-        setChatThemes(thSnap.docs.map((d) => ({ ...(d.data() as CustomChatTheme), id: d.id })));
-        if (setSnap.exists()) {
-          const s = setSnap.data() as AppSettings;
-          setSettings((prev) => ({
-            ...prev,
-            ...s,
-            upiQrUrl: s.upiQrUrl || DEFAULT_UPI_QR,
-          }));
-        }
-        if (!plSnap.empty) {
-          setPlans(plSnap.docs.map((d) => d.data() as SubscriptionPlan));
+    if (isManual) setRefreshingData(true);
+    try {
+      const results = await Promise.allSettled([
+        getDocs(query(collection(db, 'profiles'), limit(200))),
+        getDocs(query(collection(db, 'posts'), orderBy('createdAt', 'desc'), limit(120))),
+        getDocs(query(collection(db, 'reels'), orderBy('createdAt', 'desc'), limit(120))),
+        getDocs(query(collection(db, 'stories'), orderBy('createdAt', 'desc'), limit(80))),
+        getDocs(query(collection(db, 'golden_star_applications'), orderBy('createdAt', 'desc'), limit(60))),
+        getDocs(query(collection(db, 'reports'), orderBy('createdAt', 'desc'), limit(60))),
+        getDocs(query(collection(db, 'transactions'), orderBy('createdAt', 'desc'), limit(100))),
+        getDocs(query(collection(db, 'audit_logs'), orderBy('createdAt', 'desc'), limit(60))),
+        getDocs(query(collection(db, 'subscription_plans'), orderBy('sortOrder', 'asc'), limit(15))),
+        getDoc(doc(db, 'app_settings', 'global')),
+        getDocs(query(collection(db, 'audio_tracks'), limit(150))),
+        getDocs(query(collection(db, 'chat_themes'), limit(80))),
+        getDocs(query(collection(db, 'monetization_requests'), orderBy('createdAt', 'desc'), limit(80))),
+      ]);
+
+      const [uRes, pRes, rRes, sRes, aRes, repRes, txRes, logRes, plRes, setRes, audRes, thRes, monRes] = results;
+
+      if (uRes.status === 'fulfilled') setUsers(uRes.value.docs.map((d) => d.data() as PublicProfile));
+      if (pRes.status === 'fulfilled') setPosts(pRes.value.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Post, 'id'>) })));
+      if (rRes.status === 'fulfilled') setReels(rRes.value.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Reel, 'id'>) })));
+      if (sRes.status === 'fulfilled') setStories(sRes.value.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Story, 'id'>) })));
+      if (aRes.status === 'fulfilled') setApplications(aRes.value.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<GoldenStarApplication, 'id'>) })));
+      if (repRes.status === 'fulfilled') setReports(repRes.value.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ModerationReport, 'id'>) })));
+      if (txRes.status === 'fulfilled') setTransactions(txRes.value.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<TransactionRecord, 'id'>) })));
+      if (monRes.status === 'fulfilled') setMonetizationRequests(monRes.value.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<MonetizationRequest, 'id'>) })));
+      if (logRes.status === 'fulfilled') setAuditLogs(logRes.value.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AuditLogItem, 'id'>) })));
+      if (audRes.status === 'fulfilled') setAudioTracks(audRes.value.docs.map((d) => ({ ...(d.data() as CustomAudioTrack), id: d.id })));
+      if (thRes.status === 'fulfilled') setChatThemes(thRes.value.docs.map((d) => ({ ...(d.data() as CustomChatTheme), id: d.id })));
+
+      if (setRes.status === 'fulfilled' && setRes.value.exists()) {
+        const s = setRes.value.data() as AppSettings;
+        setSettings((prev) => ({
+          ...prev,
+          ...s,
+          upiQrUrl: s.upiQrUrl || DEFAULT_UPI_QR,
+        }));
+      }
+
+      if (plRes.status === 'fulfilled') {
+        if (!plRes.value.empty) {
+          setPlans(plRes.value.docs.map((d) => d.data() as SubscriptionPlan));
         } else {
+          // Local UI defaults only — never overwrite or seed Firestore automatically on load
           setPlans([
             { id: 'plus', name: 'STARKAR Plus', tagline: 'For creators expanding reach', monthlyPrice: 299, quarterlyPrice: 799, halfYearlyPrice: 1499, yearlyPrice: 2699, currency: 'INR', isActive: true, sortOrder: 1, benefits: ['Custom profile themes', 'Creator Studio analytics', 'Expanded saved collections'] },
             { id: 'gold', name: 'STARKAR Gold', tagline: 'For public figures & creators', monthlyPrice: 699, quarterlyPrice: 1899, halfYearlyPrice: 3599, yearlyPrice: 6499, currency: 'INR', isActive: true, sortOrder: 2, benefits: ['Golden Star eligibility', 'Exclusive themes', 'Priority support'] },
             { id: 'elite', name: 'STARKAR Elite', tagline: 'For studios and global talent', monthlyPrice: 1499, quarterlyPrice: 4199, halfYearlyPrice: 7999, yearlyPrice: 14499, currency: 'INR', isActive: true, sortOrder: 3, benefits: ['All Gold benefits', 'Executive Creator Studio', 'Dedicated moderation liaison'] },
           ]);
         }
-      } catch (err) {
-        handleFirestoreError(err, OperationType.LIST, 'admin_dashboard');
       }
-    };
+    } finally {
+      setLoadingData(false);
+      setRefreshingData(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!isAdmin) return;
     void loadAll();
   }, [isAdmin]);
 
@@ -416,7 +431,8 @@ export function AdminDashboardView() {
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
-    await setDoc(doc(db, 'audio_tracks', id), payload);
+    await setDoc(doc(db, 'audio_tracks', id), payload, { merge: true });
+    invalidateAudioTracksCache();
     setAudioTracks((prev) => [{ ...payload, createdAt: null, updatedAt: null } as CustomAudioTrack, ...prev]);
     await writeAudit('audio.create', 'audio_track', id, `Added song "${payload.title}" by ${payload.artist}`);
     setNewTrackTitle('');
@@ -427,6 +443,7 @@ export function AdminDashboardView() {
 
   const handleDeleteAudioTrack = async (t: CustomAudioTrack) => {
     await deleteDoc(doc(db, 'audio_tracks', t.id));
+    invalidateAudioTracksCache();
     setAudioTracks((prev) => prev.filter((x) => x.id !== t.id));
     await writeAudit('audio.delete', 'audio_track', t.id, `Removed song "${t.title}"`);
     showNotice(`Removed "${t.title}".`);
@@ -448,7 +465,7 @@ export function AdminDashboardView() {
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
-    await setDoc(doc(db, 'chat_themes', cleanId), payload);
+    await setDoc(doc(db, 'chat_themes', cleanId), payload, { merge: true });
     setChatThemes((prev) => [{ ...payload, createdAt: null, updatedAt: null } as CustomChatTheme, ...prev]);
     await writeAudit('chat_theme.create', 'chat_theme', cleanId, `Added chat theme "${payload.label}"`);
     setNewThemeLabel('');
@@ -512,12 +529,16 @@ export function AdminDashboardView() {
 
   const handleSavePlans = async () => {
     for (const p of plans) {
-      await setDoc(doc(db, 'subscription_plans', p.id), {
-        ...p,
-        isActive: p.isActive !== false,
-        benefits: (p.benefits || []).filter(Boolean).slice(0, 20),
-        updatedAt: serverTimestamp(),
-      });
+      await setDoc(
+        doc(db, 'subscription_plans', p.id),
+        {
+          ...p,
+          isActive: p.isActive !== false,
+          benefits: (p.benefits || []).filter(Boolean).slice(0, 20),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
     }
     await writeAudit('plans.update', 'subscription_plans', 'catalog', 'Updated subscription plans & pricing');
     showNotice('All plans & pricing saved live!');
@@ -552,7 +573,7 @@ export function AdminDashboardView() {
       updatedBy: firebaseUser?.uid || '',
       updatedAt: serverTimestamp(),
     };
-    await setDoc(doc(db, 'app_settings', 'global'), cleanSettings);
+    await setDoc(doc(db, 'app_settings', 'global'), cleanSettings, { merge: true });
     await writeAudit('settings.update', 'app_settings', 'global', 'Updated global app, monetization rules, payout rates & UPI QR');
     showNotice('All settings, prices & monetization rules saved live!');
   };
@@ -586,11 +607,25 @@ export function AdminDashboardView() {
             </p>
           </div>
         </div>
-        {notice && (
-          <span className="px-3 py-1.5 rounded-lg bg-[#C9A24B]/15 border border-[#C9A24B]/40 text-xs font-medium text-[#C9A24B]">
-            {notice}
-          </span>
-        )}
+        <div className="flex items-center gap-2">
+          {loadingData && (
+            <span className="text-xs text-neutral-500">Loading admin data...</span>
+          )}
+          <button
+            type="button"
+            onClick={() => void loadAll(true)}
+            disabled={refreshingData}
+            className="px-3 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-800 text-xs font-medium inline-flex items-center gap-1.5 hover:border-[#C9A24B] disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshingData ? 'animate-spin' : ''}`} />
+            Refresh
+          </button>
+          {notice && (
+            <span className="px-3 py-1.5 rounded-lg bg-[#C9A24B]/15 border border-[#C9A24B]/40 text-xs font-medium text-[#C9A24B]">
+              {notice}
+            </span>
+          )}
+        </div>
       </div>
 
       {/* Scrollable Tabs */}

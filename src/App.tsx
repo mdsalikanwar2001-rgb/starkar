@@ -33,10 +33,37 @@ declare global {
   }
 }
 
+const ACTIVE_ROUTE_KEY = 'starkar_active_route';
+const VALID_ROUTES = new Set<NavRoute>([
+  'feed',
+  'explore',
+  'reels',
+  'world_request',
+  'messages',
+  'notifications',
+  'profile',
+  'subscriptions',
+  'golden_star',
+  'creator_studio',
+  'settings',
+  'admin',
+]);
+
+function getInitialRoute(): NavRoute {
+  if (typeof window === 'undefined') return 'feed';
+  try {
+    const saved = window.localStorage.getItem(ACTIVE_ROUTE_KEY) as NavRoute | null;
+    if (saved && VALID_ROUTES.has(saved)) return saved;
+  } catch {
+    // ignore storage errors
+  }
+  return 'feed';
+}
+
 function StarkarApp() {
-  const { authReady, firebaseUser, profile, needsProfileSetup, isAdmin } = useAuth();
+  const { authReady, profileLoaded, firebaseUser, profile, needsProfileSetup, isAdmin } = useAuth();
   const [splashTimerDone, setSplashTimerDone] = useState(false);
-  const [route, setRoute] = useState<NavRoute>('feed');
+  const [route, setRoute] = useState<NavRoute>(getInitialRoute);
   const [viewedProfileUid, setViewedProfileUid] = useState<string | null>(null);
   const [composerMode, setComposerMode] = useState<'post' | 'story' | 'reel' | null>(null);
   const [unreadAlerts, setUnreadAlerts] = useState(0);
@@ -44,8 +71,16 @@ function StarkarApp() {
   const [creatorInitialTab, setCreatorInitialTab] = useState<'home' | 'monetization'>('home');
   const [activeWorldRoomId, setActiveWorldRoomId] = useState<string | null>(null);
 
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(ACTIVE_ROUTE_KEY, route);
+    } catch {
+      // ignore
+    }
+  }, [route]);
+
   const routeStackRef = useRef<StarkarHistoryState[]>([
-    { starkarRoute: 'feed', viewedProfileUid: null },
+    { starkarRoute: getInitialRoute(), viewedProfileUid: null },
   ]);
   const isPoppingRef = useRef(false);
 
@@ -184,9 +219,20 @@ function StarkarApp() {
     };
   }, [composerMode, goBackInApp, route, viewedProfileUid]);
 
-  const showSplash = !authReady || !splashTimerDone;
+  const isCheckingSession = !authReady || (Boolean(firebaseUser) && !profileLoaded);
+  const showSplash = isCheckingSession || !splashTimerDone;
 
-  if (!authReady || !firebaseUser || needsProfileSetup || !profile) {
+  // Never show Login/Signup before onAuthStateChanged & profile lookup finish
+  if (isCheckingSession) {
+    return (
+      <>
+        <SplashScreen visible={true} />
+        <AppRuntimeGuards />
+      </>
+    );
+  }
+
+  if (!firebaseUser || needsProfileSetup || !profile) {
     return (
       <>
         <SplashScreen visible={showSplash} />

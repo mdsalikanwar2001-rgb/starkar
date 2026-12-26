@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bookmark,
@@ -40,12 +40,13 @@ import {
 } from 'firebase/firestore';
 import { useAuth } from '../contexts/AuthContext';
 import { OperationType, db, handleFirestoreError } from '../lib/firebase';
+import { preloadAudioUrl, resolveCatalogTrack } from '../lib/audioCatalog';
 import { formatCompactNumber, isVideoMedia } from '../lib/media';
 import { recordUniqueView } from '../lib/views';
 import type { CommentItem, Reel } from '../lib/types';
 import { Avatar, GoldenStarBadge } from './BrandMark';
 import { LikesViewsModal } from './LikesViewsModal';
-import { ReelMediaPlayer } from './ReelMediaPlayer';
+import { ReelMediaPlayer, loadActiveAudioTracks } from './ReelMediaPlayer';
 import { ShareSheetModal } from './ShareSheetModal';
 
 interface ReelsViewProps {
@@ -182,8 +183,36 @@ export function ReelsView({ onOpenComposer, onViewProfile, onBack }: ReelsViewPr
       .catch(() => {});
   }, [profile]);
 
+  // Preload active and neighboring Reel songs cleanly so vertical scrolling has zero audio stutter
+  useEffect(() => {
+    if (reels.length === 0) return;
+    let cancelled = false;
+    void loadActiveAudioTracks().then((tracks) => {
+      if (cancelled) return;
+      [activeIndex, activeIndex + 1, activeIndex + 2, activeIndex - 1].forEach((idx) => {
+        const candidate = reels[idx];
+        if (!candidate) return;
+        const directUrl = candidate.audioUrl?.trim();
+        if (directUrl) {
+          preloadAudioUrl(directUrl);
+          return;
+        }
+        const matched = resolveCatalogTrack(candidate.audioTrackId, candidate.audioTrack, tracks);
+        if (matched?.audioUrl) {
+          preloadAudioUrl(matched.audioUrl);
+        }
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeIndex, reels]);
+
   // Playback progress animation for image-only reels without duration media element
   const activeReel = reels[activeIndex] || null;
+  const handleReelProgress = useCallback((pct: number) => {
+    if (pct >= 0) setProgress(pct);
+  }, []);
   useEffect(() => {
     if (!activeReel || isPaused) return;
     if (isVideoMedia(activeReel.mediaUrl, activeReel.mediaType) || activeReel.audioUrl || activeReel.audioTrack) {
@@ -769,6 +798,7 @@ export function ReelsView({ onOpenComposer, onViewProfile, onBack }: ReelsViewPr
                 durationSeconds={reel.durationSeconds}
                 playbackRate={playbackSpeed}
                 isActive={idx === activeIndex}
+                shouldPreloadMedia={Math.abs(idx - activeIndex) <= 1}
                 isPaused={isPaused}
                 isMuted={isMuted}
                 onChangeMuted={setIsMuted}
@@ -778,9 +808,7 @@ export function ReelsView({ onOpenComposer, onViewProfile, onBack }: ReelsViewPr
                   window.setTimeout(() => setHeartBurstId((cur) => (cur === reel.id ? null : cur)), 750);
                   if (!liked) void handleToggleLike(reel);
                 }}
-                onProgress={(pct) => {
-                  if (idx === activeIndex && pct >= 0) setProgress(pct);
-                }}
+                onProgress={idx === activeIndex ? handleReelProgress : undefined}
                 soundButtonClassName="absolute top-14 right-3 z-20 w-9 h-9 rounded-full bg-black/60 backdrop-blur-sm border border-white/25 text-white flex items-center justify-center hover:bg-black/80 transition-colors"
               />
               <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-transparent to-black/35 pointer-events-none" />

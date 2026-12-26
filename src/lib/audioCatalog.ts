@@ -124,18 +124,99 @@ export const STARKAR_AUDIO_CATALOG: AudioTrackItem[] = [
 ];
 
 let activeCtx: AudioContext | null = null;
-let activeAudio: HTMLAudioElement | null = null;
+let previewAudioEl: HTMLAudioElement | null = null;
+let sharedAudioEl: HTMLAudioElement | null = null;
+let preloadAudioEl: HTMLAudioElement | null = null;
 let stopTimer: number | null = null;
+
+const resolvedPlayableUrlCache = new Map<string, string>();
+const preloadedUrlSet = new Set<string>();
+
+/**
+ * Single shared HTMLAudioElement across Reels & Stories so scrolling and re-renders
+ * never create multiple competing Audio elements or restart playback from 0.
+ */
+export function getSharedAudioElement(): HTMLAudioElement | null {
+  if (typeof window === 'undefined') return null;
+  if (!sharedAudioEl) {
+    sharedAudioEl = new Audio();
+    sharedAudioEl.preload = 'auto';
+    sharedAudioEl.loop = true;
+  }
+  return sharedAudioEl;
+}
+
+/**
+ * Converts any legacy Base64 data: URL once into a cached in-memory Blob URL
+ * and caches Firebase Storage / HTTPS URLs directly without Base64 re-decoding.
+ */
+export function resolvePlayableAudioUrl(rawUrl?: string): string {
+  const clean = (rawUrl || '').trim();
+  if (!clean) return '';
+  const cached = resolvedPlayableUrlCache.get(clean);
+  if (cached) return cached;
+
+  if (clean.startsWith('data:audio') || clean.startsWith('data:application/octet-stream')) {
+    try {
+      const commaIdx = clean.indexOf(',');
+      if (commaIdx > -1) {
+        const meta = clean.slice(5, commaIdx);
+        const mime = meta.split(';')[0] || 'audio/mpeg';
+        const b64 = clean.slice(commaIdx + 1);
+        const binary = atob(b64);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+        const blob = new Blob([bytes], { type: mime });
+        const blobUrl = URL.createObjectURL(blob);
+        resolvedPlayableUrlCache.set(clean, blobUrl);
+        return blobUrl;
+      }
+    } catch {
+      // Fall through if malformed
+    }
+  }
+
+  resolvedPlayableUrlCache.set(clean, clean);
+  return clean;
+}
+
+/**
+ * Preloads MP3 / Storage URLs cleanly into the browser cache using a single
+ * muted preload audio element so upcoming Reels start instantly without stutter.
+ */
+export function preloadAudioUrl(rawUrl?: string): void {
+  if (typeof window === 'undefined') return;
+  const playable = resolvePlayableAudioUrl(rawUrl);
+  if (!playable || playable.startsWith('data:') || preloadedUrlSet.has(playable)) return;
+
+  if (preloadedUrlSet.size > 60) {
+    const first = preloadedUrlSet.values().next().value;
+    if (first) preloadedUrlSet.delete(first);
+  }
+  preloadedUrlSet.add(playable);
+
+  if (!preloadAudioEl) {
+    preloadAudioEl = new Audio();
+    preloadAudioEl.preload = 'auto';
+    preloadAudioEl.muted = true;
+  }
+  try {
+    preloadAudioEl.src = playable;
+    preloadAudioEl.load();
+  } catch {
+    // Ignore unsupported preload errors
+  }
+}
 
 export function stopAudioPreview() {
   if (stopTimer) {
     window.clearTimeout(stopTimer);
     stopTimer = null;
   }
-  if (activeAudio) {
-    activeAudio.pause();
-    activeAudio.src = '';
-    activeAudio = null;
+  if (previewAudioEl) {
+    previewAudioEl.pause();
   }
   if (activeCtx) {
     activeCtx.close().catch(() => {});
@@ -145,12 +226,19 @@ export function stopAudioPreview() {
 
 export function playTrackPreview(track: Pick<AudioTrackItem, 'noteFreq' | 'audioUrl'>) {
   stopAudioPreview();
-  if (track.audioUrl) {
+  const playable = resolvePlayableAudioUrl(track.audioUrl);
+  if (playable) {
     try {
-      const audio = new Audio(track.audioUrl);
-      activeAudio = audio;
-      audio.volume = 0.85;
-      void audio.play().catch(() => playTonePreview(track.noteFreq || 220));
+      if (!previewAudioEl) {
+        previewAudioEl = new Audio();
+        previewAudioEl.preload = 'auto';
+      }
+      if (previewAudioEl.src !== playable) {
+        previewAudioEl.src = playable;
+      }
+      previewAudioEl.currentTime = 0;
+      previewAudioEl.volume = 0.85;
+      void previewAudioEl.play().catch(() => playTonePreview(track.noteFreq || 220));
       stopTimer = window.setTimeout(() => stopAudioPreview(), 15000);
       return;
     } catch {

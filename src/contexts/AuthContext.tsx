@@ -35,6 +35,7 @@ import {
   BOOTSTRAPPED_ADMIN_EMAILS,
   OperationType,
   auth,
+  authPersistenceReady,
   db,
   googleProvider,
   handleFirestoreError,
@@ -55,6 +56,7 @@ interface AuthContextValue {
   profile: PublicProfile | null;
   privateData: UserPrivate | null;
   authReady: boolean;
+  profileLoaded: boolean;
   authError: unknown | null;
   clearAuthError: () => void;
   needsProfileSetup: boolean;
@@ -149,6 +151,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [authReady, setAuthReady] = useState(false);
   const [authError, setAuthError] = useState<unknown | null>(null);
   const [profileLoaded, setProfileLoaded] = useState(false);
+  const [profileDocMissing, setProfileDocMissing] = useState(false);
   const [adminRole, setAdminRole] = useState<AdminRoleName | null>(null);
   const [theme, setThemeState] = useState<AppTheme>('dark');
   const [language, setLanguageState] = useState<AppLanguage>('en');
@@ -158,59 +161,74 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const pendingGoogleCredRef = React.useRef<AuthCredential | null>(null);
 
   useEffect(() => {
+    let active = true;
+    let unsubAuth: (() => void) | null = null;
     void testConnection();
-    // Complete pending redirect sign-in if the user signed in via redirect
-    getRedirectResult(auth)
-      .then((result) => {
-        if (result?.user) {
-          setAuthError(null);
+
+    void authPersistenceReady.finally(() => {
+      if (!active) return;
+
+      // Complete pending redirect sign-in if the user signed in via redirect
+      getRedirectResult(auth)
+        .then((result) => {
+          if (result?.user) {
+            setAuthError(null);
+            try {
+              window.sessionStorage.removeItem(USE_POPUP_SESSION_KEY);
+            } catch {
+              // noop
+            }
+          }
+        })
+        .catch((err) => {
+          const code = err?.code || '';
+          console.error('[STARKAR Auth] Google redirect result failed:', {
+            code,
+            message: err?.message,
+            email: err?.customData?.email,
+            domain: typeof window !== 'undefined' ? window.location.hostname : '',
+            online: typeof navigator !== 'undefined' ? navigator.onLine : true,
+            isPWA: isInstalledPWA(),
+            swControlled:
+              typeof navigator !== 'undefined' && 'serviceWorker' in navigator
+                ? Boolean(navigator.serviceWorker.controller)
+                : false,
+            error: err,
+          });
+          // Remember that redirect failed so the next click uses popup directly.
           try {
-            window.sessionStorage.removeItem(USE_POPUP_SESSION_KEY);
+            window.sessionStorage.setItem(USE_POPUP_SESSION_KEY, '1');
           } catch {
             // noop
           }
-        }
-      })
-      .catch((err) => {
-        const code = err?.code || '';
-        console.error('[STARKAR Auth] Google redirect result failed:', {
-          code,
-          message: err?.message,
-          email: err?.customData?.email,
-          domain: typeof window !== 'undefined' ? window.location.hostname : '',
-          online: typeof navigator !== 'undefined' ? navigator.onLine : true,
-          isPWA: isInstalledPWA(),
-          swControlled:
-            typeof navigator !== 'undefined' && 'serviceWorker' in navigator
-              ? Boolean(navigator.serviceWorker.controller)
-              : false,
-          error: err,
+          refreshServiceWorkerInBackground();
+          // Do NOT surface false auth/network-request-failed errors from redirect return.
+          if (code === 'auth/network-request-failed' || code === 'auth/internal-error') {
+            return;
+          }
+          setAuthError(err);
         });
-        // Remember that redirect failed so the next click uses popup directly.
-        try {
-          window.sessionStorage.setItem(USE_POPUP_SESSION_KEY, '1');
-        } catch {
-          // noop
+
+      unsubAuth = onAuthStateChanged(auth, (user) => {
+        if (!active) return;
+        setFirebaseUser(user);
+        setProfileDocMissing(false);
+        if (!user) {
+          setProfile(null);
+          setPrivateData(null);
+          setAdminRole(null);
+          setProfileLoaded(true);
+        } else {
+          setProfileLoaded(false);
         }
-        refreshServiceWorkerInBackground();
-        // Do NOT surface false auth/network-request-failed errors from redirect return.
-        if (code === 'auth/network-request-failed' || code === 'auth/internal-error') {
-          return;
-        }
-        setAuthError(err);
+        setAuthReady(true);
       });
-    const unsub = onAuthStateChanged(auth, (user) => {
-      setFirebaseUser(user);
-      setProfileLoaded(false);
-      if (!user) {
-        setProfile(null);
-        setPrivateData(null);
-        setAdminRole(null);
-        setProfileLoaded(true);
-      }
-      setAuthReady(true);
     });
-    return unsub;
+
+    return () => {
+      active = false;
+      unsubAuth?.();
+    };
   }, []);
 
   // Apply Tailwind v4 dark class to document root
@@ -235,6 +253,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (snap.exists()) {
           const loadedProfile = snap.data() as PublicProfile;
           setProfile(loadedProfile);
+          setProfileDocMissing(false);
           // Backfill users/{uid} once per session for older accounts created before cloud mirror was added.
           if (userDocCheckedRef.current !== uid) {
             userDocCheckedRef.current = uid;
@@ -266,12 +285,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               })
               .catch(() => {});
           }
-        } else {
+          setProfileLoaded(true);
+        } else if (!snap.metadata.fromCache) {
           setProfile(null);
+          setProfileDocMissing(true);
+          setProfileLoaded(true);
         }
-        setProfileLoaded(true);
       },
       (error) => {
+        setProfileLoaded(true);
         handleFirestoreError(error, OperationType.GET, `profiles/${uid}`);
       },
     );
@@ -285,9 +307,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setPrivateData(data);
           if (data.theme) setThemeState(data.theme);
           if (data.language) setLanguageState(data.language);
-        } else {
+        } else if (!snap.metadata.fromCache) {
           setPrivateData(null);
-          // Auto-initialize users_private for existing user accounts missing this doc
+          // Auto-initialize users_private ONLY when confirmed missing on server
           const defaultPrivate = {
             uid,
             email: (firebaseUser.email?.endsWith('@phone.starkar.app') ? '' : firebaseUser.email || '').slice(0, 160),
@@ -337,7 +359,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, [authReady, firebaseUser]);
 
-  const needsProfileSetup = Boolean(authReady && firebaseUser && profileLoaded && !profile);
+  const needsProfileSetup = Boolean(
+    authReady && firebaseUser && profileLoaded && profileDocMissing && !profile,
+  );
 
   const isAdmin = useMemo(() => adminRole !== null, [adminRole]);
 
@@ -868,6 +892,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const logout = async () => {
+    try {
+      window.localStorage.removeItem('starkar_active_route');
+    } catch {
+      // ignore
+    }
     await signOut(auth);
   };
 
@@ -878,6 +907,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         profile,
         privateData,
         authReady,
+        profileLoaded,
         authError,
         clearAuthError,
         needsProfileSetup,

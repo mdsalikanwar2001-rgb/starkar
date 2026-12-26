@@ -1,11 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Volume2, VolumeX } from 'lucide-react';
+import { Loader2, Volume2, VolumeX } from 'lucide-react';
 import { collection, getDocs, limit, query } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import {
   createDeterministicTrackForLabel,
   createSynthTrackBlobUrl,
+  getSharedAudioElement,
+  preloadAudioUrl,
   resolveCatalogTrack,
+  resolvePlayableAudioUrl,
   type AudioTrackItem,
 } from '../lib/audioCatalog';
 import { isVideoMedia } from '../lib/media';
@@ -15,6 +18,16 @@ import type { CustomAudioTrack } from '../lib/types';
 let cachedFirestoreTracks: AudioTrackItem[] | null = null;
 let cachedAtMs = 0;
 let tracksPromise: Promise<AudioTrackItem[]> | null = null;
+
+// Ownership tracking for the single shared Audio element across Reels & Stories
+let activeOwnerToken: symbol | null = null;
+let currentLoadedAudioUrl = '';
+
+export function invalidateAudioTracksCache(): void {
+  cachedFirestoreTracks = null;
+  cachedAtMs = 0;
+  tracksPromise = null;
+}
 
 export function loadActiveAudioTracks(forceRefresh = false): Promise<AudioTrackItem[]> {
   const cacheFresh = cachedFirestoreTracks && Date.now() - cachedAtMs < 30_000;
@@ -57,6 +70,7 @@ export interface ReelMediaPlayerProps {
   isPaused: boolean;
   playbackRate?: number;
   durationSeconds?: number;
+  shouldPreloadMedia?: boolean;
   isMuted: boolean;
   onChangeMuted: (muted: boolean) => void;
   onTapSurface?: () => void;
@@ -78,6 +92,7 @@ export function ReelMediaPlayer({
   isPaused,
   playbackRate = 1,
   durationSeconds,
+  shouldPreloadMedia = true,
   isMuted,
   onChangeMuted,
   onTapSurface,
@@ -88,13 +103,16 @@ export function ReelMediaPlayer({
   className = '',
 }: ReelMediaPlayerProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const ownerTokenRef = useRef<symbol>(Symbol('reel-media-player'));
   const [extraTracks, setExtraTracks] = useState<AudioTrackItem[]>(cachedFirestoreTracks || []);
   const [tracksLoaded, setTracksLoaded] = useState<boolean>(Boolean(cachedFirestoreTracks));
   const [audioFailed, setAudioFailed] = useState(false);
   const [needsTapToUnmute, setNeedsTapToUnmute] = useState(false);
+  const [isBuffering, setIsBuffering] = useState(false);
   const lastTapRef = useRef<number>(0);
   const singleTapTimerRef = useRef<number | null>(null);
+  const onProgressRef = useRef(onProgress);
+  onProgressRef.current = onProgress;
 
   const isVideo = useMemo(() => isVideoMedia(mediaUrl, mediaType), [mediaUrl, mediaType]);
 
@@ -120,29 +138,41 @@ export function ReelMediaPlayer({
     };
   }, [audioUrl, audioTrack, audioTrackId]);
 
-  // Resolve effective song Audio URL (wait for catalog load, and fall back to deterministic synth if needed)
+  // Resolve effective song Audio URL (wait for catalog load, convert legacy data: to Blob once, cache Storage URLs)
   const resolvedAudioUrl = useMemo(() => {
-    if (!audioFailed && audioUrl && audioUrl.trim()) return audioUrl.trim();
-    if (!audioTrack && !audioTrackId) return '';
-    if (!tracksLoaded && !audioFailed) return '';
-    const matched = resolveCatalogTrack(audioTrackId, audioTrack, extraTracks);
-    if (matched) {
-      if (!audioFailed && matched.audioUrl && matched.audioUrl.trim()) {
-        return matched.audioUrl.trim();
+    let raw = '';
+    if (!audioFailed && audioUrl && audioUrl.trim()) {
+      raw = audioUrl.trim();
+    } else if (audioTrack || audioTrackId) {
+      if (!tracksLoaded && !audioFailed) return '';
+      const matched = resolveCatalogTrack(audioTrackId, audioTrack, extraTracks);
+      if (matched) {
+        if (!audioFailed && matched.audioUrl && matched.audioUrl.trim()) {
+          raw = matched.audioUrl.trim();
+        } else {
+          raw = createSynthTrackBlobUrl(matched.noteFreq, matched.bpm);
+        }
+      } else {
+        raw = createDeterministicTrackForLabel(audioTrack || audioTrackId || 'STARKAR');
       }
-      return createSynthTrackBlobUrl(matched.noteFreq, matched.bpm);
     }
-    // Custom/legacy track title without stored MP3 file: generate deterministic playable studio soundtrack
-    return createDeterministicTrackForLabel(audioTrack || audioTrackId || 'STARKAR');
+    return raw ? resolvePlayableAudioUrl(raw) : '';
   }, [audioUrl, audioTrack, audioTrackId, extraTracks, tracksLoaded, audioFailed]);
 
+  // Preload audio cleanly when this item is nearby in the feed even before it becomes active
+  useEffect(() => {
+    if (!isActive && shouldPreloadMedia && resolvedAudioUrl) {
+      preloadAudioUrl(resolvedAudioUrl);
+    }
+  }, [isActive, shouldPreloadMedia, resolvedAudioUrl]);
+
   // Keep refs updated for gesture listener
-  const mutedRef = useRef(isMuted);
-  mutedRef.current = isMuted;
   const activeRef = useRef(isActive);
   activeRef.current = isActive;
   const pausedRef = useRef(isPaused);
   pausedRef.current = isPaused;
+  const resolvedAudioRef = useRef(resolvedAudioUrl);
+  resolvedAudioRef.current = resolvedAudioUrl;
 
   // One-time global user tap unlock handler for mobile browsers that block unmuted autoplay
   useEffect(() => {
@@ -151,13 +181,19 @@ export function ReelMediaPlayer({
       setNeedsTapToUnmute(false);
       onChangeMuted(false);
       const vid = videoRef.current;
-      const aud = audioRef.current;
+      const aud = getSharedAudioElement();
       if (vid && activeRef.current && !pausedRef.current) {
         vid.muted = false;
         vid.volume = 1.0;
         void vid.play().catch(() => {});
       }
-      if (aud && resolvedAudioUrl && activeRef.current && !pausedRef.current) {
+      if (
+        aud &&
+        resolvedAudioRef.current &&
+        activeRef.current &&
+        !pausedRef.current &&
+        activeOwnerToken === ownerTokenRef.current
+      ) {
         aud.muted = false;
         aud.volume = 1.0;
         void aud.play().catch(() => {});
@@ -169,25 +205,75 @@ export function ReelMediaPlayer({
       window.removeEventListener('pointerdown', handleFirstTap);
       window.removeEventListener('touchstart', handleFirstTap);
     };
-  }, [needsTapToUnmute, isActive, resolvedAudioUrl, onChangeMuted]);
+  }, [needsTapToUnmute, isActive, onChangeMuted]);
 
-  // Single unified playback sync loop for BOTH video & song audio
+  // Attach buffering & error listeners on the single shared Audio element while this player is active
+  useEffect(() => {
+    if (!isActive || !resolvedAudioUrl) {
+      setIsBuffering(false);
+      return;
+    }
+    const aud = getSharedAudioElement();
+    if (!aud) return;
+    const myToken = ownerTokenRef.current;
+
+    const handleWaiting = () => {
+      if (activeOwnerToken === myToken && !aud.paused) {
+        setIsBuffering(true);
+      }
+    };
+    const handleReady = () => {
+      if (activeOwnerToken === myToken) {
+        setIsBuffering(false);
+      }
+    };
+    const handleError = () => {
+      if (activeOwnerToken !== myToken) return;
+      setIsBuffering(false);
+      if (!audioFailed && !resolvedAudioUrl.startsWith('blob:')) {
+        setAudioFailed(true);
+        console.warn('Audio source unavailable; switching to synthesized studio track.', {
+          audioTrack,
+          audioTrackId,
+        });
+      }
+    };
+
+    aud.addEventListener('waiting', handleWaiting);
+    aud.addEventListener('stalled', handleWaiting);
+    aud.addEventListener('canplay', handleReady);
+    aud.addEventListener('canplaythrough', handleReady);
+    aud.addEventListener('playing', handleReady);
+    aud.addEventListener('error', handleError);
+
+    return () => {
+      aud.removeEventListener('waiting', handleWaiting);
+      aud.removeEventListener('stalled', handleWaiting);
+      aud.removeEventListener('canplay', handleReady);
+      aud.removeEventListener('canplaythrough', handleReady);
+      aud.removeEventListener('playing', handleReady);
+      aud.removeEventListener('error', handleError);
+    };
+  }, [isActive, resolvedAudioUrl, audioFailed, audioTrack, audioTrackId]);
+
+  // Single unified playback sync loop using ONE shared Audio element (never resets time during buffering or pauses)
   useEffect(() => {
     const vid = videoRef.current;
-    const aud = audioRef.current;
+    const aud = getSharedAudioElement();
+    const myToken = ownerTokenRef.current;
 
     if (!isActive) {
       if (vid) {
         vid.pause();
         vid.currentTime = 0;
       }
-      if (aud) {
+      if (aud && activeOwnerToken === myToken) {
         aud.pause();
-        aud.currentTime = 0;
       }
       return;
     }
 
+    activeOwnerToken = myToken;
     const effectiveMuted = isMuted;
 
     if (vid) {
@@ -195,15 +281,29 @@ export function ReelMediaPlayer({
       vid.volume = 1.0;
       vid.muted = effectiveMuted;
     }
+
     if (aud && resolvedAudioUrl) {
+      if (currentLoadedAudioUrl !== resolvedAudioUrl) {
+        currentLoadedAudioUrl = resolvedAudioUrl;
+        aud.src = resolvedAudioUrl;
+        aud.currentTime = 0;
+        aud.preload = 'auto';
+        aud.loop = true;
+        aud.load();
+      }
       aud.playbackRate = playbackRate;
       aud.volume = 1.0;
       aud.muted = effectiveMuted;
+    } else if (aud && !resolvedAudioUrl && !audioTrack && !audioTrackId) {
+      aud.pause();
     }
 
     if (isPaused) {
       vid?.pause();
-      aud?.pause();
+      if (aud && activeOwnerToken === myToken) {
+        aud.pause();
+      }
+      setIsBuffering(false);
       return;
     }
 
@@ -217,29 +317,26 @@ export function ReelMediaPlayer({
         } catch (err) {
           if (err instanceof DOMException && err.name === 'NotAllowedError') {
             blocked = true;
-            // Start muted visual preview while awaiting user tap to unmute
             vid.muted = true;
             void vid.play().catch(() => {});
           }
         }
       }
 
-      if (aud && resolvedAudioUrl) {
+      if (aud && resolvedAudioUrl && activeOwnerToken === myToken) {
         try {
           aud.muted = effectiveMuted;
           aud.volume = 1.0;
-          await aud.play();
+          if (aud.paused) {
+            await aud.play();
+          }
         } catch (err) {
           if (err instanceof DOMException && err.name === 'NotAllowedError') {
             blocked = true;
           } else if (err instanceof DOMException && err.name === 'AbortError') {
             // Normal interruption when scrolling/switching reels quickly
-          } else if (!audioFailed) {
+          } else if (!audioFailed && !resolvedAudioUrl.startsWith('blob:')) {
             setAudioFailed(true);
-            console.warn('External audio playback failed; falling back to studio audio.', {
-              audioTrack,
-              audioTrackId,
-            });
           }
         }
       }
@@ -250,6 +347,16 @@ export function ReelMediaPlayer({
     };
 
     void startSync();
+
+    return () => {
+      // Microtask handoff: if another Reel becomes active synchronously on scroll, let it keep the shared Audio element
+      queueMicrotask(() => {
+        if (activeOwnerToken === myToken) {
+          activeOwnerToken = null;
+          getSharedAudioElement()?.pause();
+        }
+      });
+    };
   }, [
     isActive,
     isPaused,
@@ -261,14 +368,16 @@ export function ReelMediaPlayer({
     audioTrackId,
   ]);
 
-  // Progress & duration clamping sync
+  // Progress & duration clamping sync (reads onProgressRef so interval never tears down mid-song)
   useEffect(() => {
-    if (!isActive || isPaused || !onProgress) return;
+    if (!isActive || isPaused) return;
     const capSec = durationSeconds && durationSeconds > 0 ? durationSeconds : 30;
     const timer = window.setInterval(() => {
+      const cb = onProgressRef.current;
+      if (!cb) return;
       const vid = videoRef.current;
-      const aud = audioRef.current;
-      const mediaEl = isVideo ? vid : aud;
+      const aud = activeOwnerToken === ownerTokenRef.current ? getSharedAudioElement() : null;
+      const mediaEl = isVideo ? vid : resolvedAudioRef.current ? aud : null;
       if (mediaEl && Number.isFinite(mediaEl.currentTime)) {
         const effectiveDur =
           durationSeconds && durationSeconds > 0
@@ -279,17 +388,16 @@ export function ReelMediaPlayer({
         if (mediaEl.currentTime >= effectiveDur) {
           if (vid) vid.currentTime = 0;
           if (aud) aud.currentTime = 0;
-          onProgress(0);
+          cb(0);
         } else {
-          onProgress(Math.min(100, (mediaEl.currentTime / effectiveDur) * 100));
+          cb(Math.min(100, (mediaEl.currentTime / effectiveDur) * 100));
         }
       } else {
-        // Image-only reel without audio URL: smooth duration progress
-        onProgress(-1);
+        cb(-1);
       }
     }, 200);
     return () => window.clearInterval(timer);
-  }, [isActive, isPaused, isVideo, durationSeconds, onProgress]);
+  }, [isActive, isPaused, isVideo, durationSeconds]);
 
   const handleToggleSound = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -297,16 +405,16 @@ export function ReelMediaPlayer({
     setNeedsTapToUnmute(false);
     onChangeMuted(nextMuted);
     const vid = videoRef.current;
-    const aud = audioRef.current;
+    const aud = getSharedAudioElement();
     if (vid) {
       vid.muted = nextMuted;
       vid.volume = 1.0;
       if (!nextMuted && !isPaused) void vid.play().catch(() => {});
     }
-    if (aud && resolvedAudioUrl) {
+    if (aud && resolvedAudioUrl && activeOwnerToken === ownerTokenRef.current) {
       aud.muted = nextMuted;
       aud.volume = 1.0;
-      if (!nextMuted && !isPaused) void aud.play().catch(() => {});
+      if (!nextMuted && !isPaused && aud.paused) void aud.play().catch(() => {});
     }
   };
 
@@ -316,16 +424,16 @@ export function ReelMediaPlayer({
       setNeedsTapToUnmute(false);
       onChangeMuted(false);
       const vid = videoRef.current;
-      const aud = audioRef.current;
+      const aud = getSharedAudioElement();
       if (vid) {
         vid.muted = false;
         vid.volume = 1.0;
         void vid.play().catch(() => {});
       }
-      if (aud && resolvedAudioUrl) {
+      if (aud && resolvedAudioUrl && activeOwnerToken === ownerTokenRef.current) {
         aud.muted = false;
         aud.volume = 1.0;
-        void aud.play().catch(() => {});
+        if (aud.paused) void aud.play().catch(() => {});
       }
       return;
     }
@@ -362,7 +470,12 @@ export function ReelMediaPlayer({
           poster={coverUrl && !isVideoMedia(coverUrl) ? coverUrl : undefined}
           playsInline
           loop
-          preload="auto"
+          preload={isActive || shouldPreloadMedia ? 'auto' : 'none'}
+          onWaiting={() => {
+            if (isActive) setIsBuffering(true);
+          }}
+          onPlaying={() => setIsBuffering(false)}
+          onCanPlay={() => setIsBuffering(false)}
           onClick={handleSurfaceClick}
           className="w-full h-full object-cover cursor-pointer select-none"
         />
@@ -376,22 +489,11 @@ export function ReelMediaPlayer({
         />
       )}
 
-      {resolvedAudioUrl && (
-        <audio
-          ref={audioRef}
-          src={resolvedAudioUrl}
-          loop
-          preload="auto"
-          onError={() => {
-            if (!audioFailed && !resolvedAudioUrl.startsWith('blob:')) {
-              setAudioFailed(true);
-              console.warn('Audio source unavailable; switching to synthesized studio track.', {
-                audioTrack,
-                audioTrackId,
-              });
-            }
-          }}
-        />
+      {isActive && isBuffering && !isPaused && (
+        <div className="absolute top-14 left-3 z-20 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/65 backdrop-blur-sm border border-white/15 text-[11px] text-white/90 pointer-events-none">
+          <Loader2 className="w-3 h-3 animate-spin text-[#E7C97A]" />
+          Buffering…
+        </div>
       )}
 
       {showSoundButton && (

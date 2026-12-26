@@ -378,7 +378,7 @@ export function AuthFlow() {
     }
   };
 
-  if (!authReady) {
+  if (!authReady || (firebaseUser && !needsProfileSetup)) {
     return null;
   }
 
