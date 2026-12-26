@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Eye, Heart, Loader2, X } from 'lucide-react';
-import { collection, doc, getDoc, getDocs, limit, query } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { collection, doc, getDoc, getDocs, limit, query } from '../lib/db';
+import { db } from '../lib/db';
 import { formatCompactNumber } from '../lib/media';
 import type { PublicProfile } from '../lib/types';
 import { Avatar } from './BrandMark';

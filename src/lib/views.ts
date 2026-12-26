@@ -1,5 +1,5 @@
-import { doc, getDoc, increment, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
-import { db } from './firebase';
+import { doc, getDoc, increment, serverTimestamp, setDoc, updateDoc } from './db';
+import { db } from './db';
 import type { PublicProfile } from './types';
 
 /**

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Search } from 'lucide-react';
-import { collection, getDocs, limit, orderBy, query, where } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { collection, getDocs, limit, orderBy, query, where } from '../lib/db';
+import { db } from '../lib/db';
 import { formatCompactNumber } from '../lib/media';
 import type { Post, PublicProfile } from '../lib/types';
 import { Avatar, GoldenStarBadge } from './BrandMark';

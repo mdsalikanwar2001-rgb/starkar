@@ -37,9 +37,9 @@ import {
   setDoc,
   updateDoc,
   where,
-} from 'firebase/firestore';
+} from '../lib/db';
 import { useAuth } from '../contexts/AuthContext';
-import { OperationType, db, handleFirestoreError } from '../lib/firebase';
+import { OperationType, db, handleFirestoreError } from '../lib/db';
 import { preloadAudioUrl, resolveCatalogTrack } from '../lib/audioCatalog';
 import { formatCompactNumber, isVideoMedia } from '../lib/media';
 import { recordUniqueView } from '../lib/views';

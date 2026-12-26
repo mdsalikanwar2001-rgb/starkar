@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ChevronRight, Search, UserMinus, UserPlus } from 'lucide-react';
-import { collection, getDocs, limit, query, where } from 'firebase/firestore';
-import { db } from '../../lib/firebase';
+import { collection, getDocs, limit, query, where } from '../../lib/db';
+import { db } from '../../lib/db';
 import type { PublicProfile } from '../../lib/types';
 import { Avatar } from '../BrandMark';
 

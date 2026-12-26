@@ -98,8 +98,8 @@ export async function fetchServerVersion(): Promise<VersionInfo | null> {
 
 /**
  * Clears all Cache Storage entries and service workers, records the new version
- * in localStorage, and force-reloads the app while preserving Firebase Auth
- * sessions (IndexedDB / firebase:* localStorage keys) so users stay logged in.
+ * in localStorage, and force-reloads the app while preserving Supabase Auth
+ * sessions (starkar-supabase-auth / sb-* localStorage keys) so users stay logged in.
  */
 export async function applyAppUpdate(
   updateServiceWorker?: (reloadPage?: boolean) => Promise<void>,

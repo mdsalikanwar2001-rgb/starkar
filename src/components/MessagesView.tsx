@@ -40,10 +40,10 @@ import {
   serverTimestamp,
   updateDoc,
   where,
-} from 'firebase/firestore';
+} from '../lib/db';
 import { useAuth } from '../contexts/AuthContext';
 import { decryptLockMessage, encryptLockMessage, hashLockPin } from '../lib/crypto';
-import { OperationType, db, handleFirestoreError } from '../lib/firebase';
+import { OperationType, db, handleFirestoreError } from '../lib/db';
 import { formatRelativeTime, isVideoMedia } from '../lib/media';
 import type { ChatMessage, Conversation, CustomChatTheme, PublicProfile } from '../lib/types';
 import { Avatar } from './BrandMark';

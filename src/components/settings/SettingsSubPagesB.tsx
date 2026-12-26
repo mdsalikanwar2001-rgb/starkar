@@ -18,9 +18,9 @@ import {
   serverTimestamp,
   updateDoc,
   where,
-} from 'firebase/firestore';
+} from '../../lib/db';
 import { useAuth } from '../../contexts/AuthContext';
-import { db } from '../../lib/firebase';
+import { db } from '../../lib/db';
 import type { ModerationReport } from '../../lib/types';
 import {
   RadioGroup,
@@ -177,7 +177,7 @@ export function SettingsSubPagesB({ page, showNotice, showError }: SubPagesBProp
       if (kind === 'data') {
         const keepKeys = new Set<string>();
         Object.keys(window.localStorage).forEach((k) => {
-          if (k.startsWith('firebase:') || k.includes('auth')) keepKeys.add(k);
+          if (k.startsWith('starkar-') || k.startsWith('sb-') || k.includes('auth')) keepKeys.add(k);
         });
         Object.keys(window.localStorage).forEach((k) => {
           if (!keepKeys.has(k)) window.localStorage.removeItem(k);

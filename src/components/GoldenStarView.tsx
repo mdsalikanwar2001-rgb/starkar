@@ -9,9 +9,9 @@ import {
   query,
   serverTimestamp,
   where,
-} from 'firebase/firestore';
+} from '../lib/db';
 import { useAuth } from '../contexts/AuthContext';
-import { OperationType, db, handleFirestoreError } from '../lib/firebase';
+import { OperationType, db, handleFirestoreError } from '../lib/db';
 import type { GoldenStarApplication } from '../lib/types';
 import { GoldenStarSvg } from './BrandMark';
 

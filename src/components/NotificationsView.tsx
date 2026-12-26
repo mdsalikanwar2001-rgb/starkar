@@ -10,9 +10,9 @@ import {
   updateDoc,
   where,
   writeBatch,
-} from 'firebase/firestore';
+} from '../lib/db';
 import { useAuth } from '../contexts/AuthContext';
-import { OperationType, db, handleFirestoreError } from '../lib/firebase';
+import { OperationType, db, handleFirestoreError } from '../lib/db';
 import { formatRelativeTime } from '../lib/media';
 import type { NotificationItem } from '../lib/types';
 

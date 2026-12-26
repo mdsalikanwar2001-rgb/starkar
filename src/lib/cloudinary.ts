@@ -1,4 +1,4 @@
-import { authFetch } from './firebase';
+import { authFetch } from './db';
 
 export const MAX_PHOTO_BYTES = 500 * 1024; // 500KB max per photo
 export const MAX_VIDEO_BYTES = 10 * 1024 * 1024; // 10MB max per Reel/video

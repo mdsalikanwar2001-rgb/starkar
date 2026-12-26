@@ -22,8 +22,12 @@ type AuthMode = 'welcome' | 'login' | 'signup' | 'forgot';
 export function AuthFlow() {
   const {
     authReady,
+    profileLoadError,
+    retryProfileLoad,
     authError,
     clearAuthError,
+    googleOAuthUrl,
+    clearGoogleOAuthUrl,
     firebaseUser,
     needsProfileSetup,
     signInWithGoogle,
@@ -200,8 +204,20 @@ export function AuthFlow() {
       setGoogleFallback('none');
       return 'Too many attempts. Please wait a moment and try again.';
     }
-    setGoogleFallback(provider === 'google' ? 'popup' : 'none');
-    return code ? `${rawMsg} (${code})` : rawMsg || 'Sign-in failed. Check browser console for details.';
+    if (/unsupported provider|provider is not enabled/i.test(rawMsg)) {
+      setGoogleFallback('none');
+      return 'Supabase me Google Login abhi OFF hai. Supabase Dashboard -> Authentication -> Providers -> Google ko ON karein, ya Email/Password se login karein.';
+    }
+    if (/invalid login credentials/i.test(rawMsg)) {
+      setGoogleFallback('none');
+      return 'Invalid email or password.';
+    }
+    if (/email not confirmed/i.test(rawMsg)) {
+      setGoogleFallback('none');
+      return 'Please verify your email link first, then log in.';
+    }
+    setGoogleFallback('none');
+    return code ? `${rawMsg} (${code})` : rawMsg || 'Sign-in failed. Please try Email/Password login.';
   };
 
   useEffect(() => {
@@ -322,7 +338,11 @@ export function AuthFlow() {
           }
         }
 
-        await signUpWithEmail(cleanEmail, password, displayName);
+        const result = await signUpWithEmail(cleanEmail, password, displayName);
+        if (result?.needsConfirmation) {
+          setNotice('Verification link aapke email par bhej diya gaya hai! Email verify karke Sign In karein.');
+          setMode('login');
+        }
       } else if (mode === 'forgot') {
         await sendResetEmail(cleanEmail);
         setNotice('Password reset link aapke email par bhej diya gaya hai.');
@@ -380,7 +400,39 @@ export function AuthFlow() {
     }
   };
 
-  if (!authReady || (firebaseUser && !needsProfileSetup)) {
+  if (!authReady) {
+    return null;
+  }
+
+  if (firebaseUser && profileLoadError) {
+    return (
+      <div className="safe-top safe-bottom min-h-[100svh] w-full bg-[#F8F7F4] dark:bg-[#09090B] text-neutral-900 dark:text-neutral-100 flex items-center justify-center p-4">
+        <div className="w-full max-w-md bg-white dark:bg-[#111114] border border-neutral-200 dark:border-neutral-800 rounded-2xl p-6 space-y-4 text-center">
+          <BrandLogo size="sm" />
+          <h2 className="text-lg font-semibold">Supabase Setup Required</h2>
+          <p className="text-xs text-red-500 leading-relaxed">{profileLoadError}</p>
+          <div className="flex items-center justify-center gap-2.5 pt-2">
+            <button
+              type="button"
+              onClick={retryProfileLoad}
+              className="px-4 py-2 rounded-lg gold-gradient-bg text-[#09090B] text-xs font-semibold hover:opacity-90"
+            >
+              Retry
+            </button>
+            <button
+              type="button"
+              onClick={() => void logout()}
+              className="px-4 py-2 rounded-lg border border-neutral-200 dark:border-neutral-800 text-xs font-medium hover:border-[#C9A24B]"
+            >
+              {t('logout')}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (firebaseUser && !needsProfileSetup) {
     return null;
   }
 
@@ -732,6 +784,33 @@ export function AuthFlow() {
             {busy ? 'Connecting...' : t('signInGoogle')}
             <ArrowRight className="w-4 h-4" />
           </button>
+
+          {googleOAuthUrl && (
+            <div className="mt-3 rounded-xl border border-[#C9A24B]/40 bg-[#C9A24B]/10 p-3.5 space-y-2.5">
+              <p className="text-xs text-neutral-700 dark:text-neutral-200 leading-relaxed">
+                Google Login preview frame ke andar open nahi hota. Niche button se naye tab me open karein, ya Email/Password se turant login karein.
+              </p>
+              <div className="flex items-center gap-2">
+                <a
+                  href={googleOAuthUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => clearGoogleOAuthUrl()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg gold-gradient-bg text-[#09090B] text-xs font-semibold hover:opacity-95 transition-opacity"
+                >
+                  Open Google Sign-In
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </a>
+                <button
+                  type="button"
+                  onClick={() => clearGoogleOAuthUrl()}
+                  className="px-2.5 py-2 rounded-lg text-[11px] text-neutral-500 hover:text-neutral-900 dark:hover:text-white"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="my-6 flex items-center gap-3">
             <div className="h-px flex-1 bg-neutral-200 dark:bg-neutral-800" />

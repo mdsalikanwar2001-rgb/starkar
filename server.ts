@@ -1,8 +1,6 @@
 import express from 'express';
 import crypto from 'crypto';
 import dotenv from 'dotenv';
-import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
-import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
@@ -92,8 +90,23 @@ app.get('/version.json', (_req, res) => {
   res.sendFile(process.env.NODE_ENV === 'production' ? distVersion : rootVersion);
 });
 
+function getPublicSupabaseConfig(): { url: string; anonKey: string } {
+  const url = (
+    process.env.VITE_SUPABASE_URL ||
+    process.env.SUPABASE_URL ||
+    ''
+  ).trim();
+  const anonKey = (
+    process.env.VITE_SUPABASE_ANON_KEY ||
+    process.env.SUPABASE_ANON_KEY ||
+    ''
+  ).trim();
+  return { url, anonKey };
+}
+
 // Health & integration readiness endpoint (no secrets exposed)
 app.get('/api/health', (_req, res) => {
+  const sb = getPublicSupabaseConfig();
   res.json({
     status: 'ok',
     service: 'starkar-api',
@@ -104,17 +117,21 @@ app.get('/api/health', (_req, res) => {
           process.env.CLOUDINARY_API_KEY &&
           process.env.CLOUDINARY_API_SECRET,
       ),
-      cloudflareR2: Boolean(
-        process.env.R2_ACCOUNT_ID &&
-          process.env.R2_ACCESS_KEY_ID &&
-          process.env.R2_SECRET_ACCESS_KEY &&
-          process.env.R2_BUCKET_NAME &&
-          process.env.R2_PUBLIC_BASE_URL,
-      ),
-      stripePayments: Boolean(process.env.STRIPE_SECRET_KEY),
-      razorpayPayments: Boolean(process.env.RAZORPAY_KEY_SECRET),
+      supabase: Boolean(sb.url && sb.anonKey),
     },
   });
+});
+
+// Safe public runtime Supabase config (anon key is public by design; never expose service role key)
+app.get('/api/supabase/config', (_req, res) => {
+  const sb = getPublicSupabaseConfig();
+  if (!sb.url || !sb.anonKey) {
+    return res.status(503).json({
+      configured: false,
+      error: 'Missing VITE_SUPABASE_URL or VITE_SUPABASE_ANON_KEY in Settings > Secrets.',
+    });
+  }
+  return res.json({ configured: true, url: sb.url, anonKey: sb.anonKey });
 });
 
 // ─── Cloudinary Signed Upload Ticket (Server-Side Secret Only) ────────────
@@ -185,92 +202,6 @@ app.post('/api/cloudinary/signature', requireAuth, (req: AuthRequest, res) => {
     resourceType,
     transformation: paramsToSign.transformation || null,
   });
-});
-
-// ─── Cloudflare R2 Presigned Upload (Big Files: Reels, Songs & Long Videos) ──
-const r2PresignSchema = z.object({
-  kind: z.enum(['reels', 'audio', 'videos']),
-  fileName: z.string().min(1).max(160),
-  contentType: z.enum([
-    'video/mp4',
-    'video/webm',
-    'video/quicktime',
-    'audio/mpeg',
-    'audio/mp4',
-    'audio/wav',
-    'audio/x-wav',
-    'audio/ogg',
-  ]),
-  fileSize: z.number().int().positive().max(50 * 1024 * 1024),
-});
-
-app.post('/api/r2/presign', requireAuth, async (req: AuthRequest, res) => {
-  const accountId = (process.env.R2_ACCOUNT_ID || '').trim();
-  const accessKeyId = (process.env.R2_ACCESS_KEY_ID || '').trim();
-  const secretAccessKey = (process.env.R2_SECRET_ACCESS_KEY || '').trim();
-  const bucketName = (process.env.R2_BUCKET_NAME || '').trim();
-  const publicBaseUrl = (process.env.R2_PUBLIC_BASE_URL || '').trim().replace(/\/+$/, '');
-
-  if (!accountId || !accessKeyId || !secretAccessKey || !bucketName || !publicBaseUrl) {
-    return res.status(503).json({
-      configured: false,
-      error:
-        'Cloudflare R2 is not configured yet. Please add R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME, and R2_PUBLIC_BASE_URL in Settings > Secrets.',
-    });
-  }
-
-  if (!/^https:\/\//i.test(publicBaseUrl)) {
-    return res.status(500).json({ error: 'R2_PUBLIC_BASE_URL must start with https://.' });
-  }
-
-  const parsed = r2PresignSchema.safeParse(req.body);
-  if (!parsed.success) {
-    return res.status(400).json({ error: 'Invalid R2 upload request.' });
-  }
-
-  const { kind, fileName, contentType, fileSize } = parsed.data;
-  const isAudioMime = contentType.startsWith('audio/');
-  if ((kind === 'audio' && !isAudioMime) || (kind !== 'audio' && isAudioMime)) {
-    return res.status(400).json({ error: 'File type does not match upload folder.' });
-  }
-  if ((kind === 'reels' || kind === 'audio') && fileSize > 10 * 1024 * 1024) {
-    return res.status(400).json({ error: 'Reels and Songs must be under 10MB.' });
-  }
-  const uid = (req.user?.uid || 'anon').replace(/[^a-zA-Z0-9_-]/g, '');
-  const cleanName = path
-    .basename(fileName)
-    .replace(/[^a-zA-Z0-9._-]/g, '_')
-    .slice(0, 100);
-  const key = `${kind}/${uid}/${Date.now()}_${cleanName}`;
-
-  try {
-    const r2Client = new S3Client({
-      region: 'auto',
-      endpoint: `https://${accountId}.r2.cloudflarestorage.com`,
-      credentials: { accessKeyId, secretAccessKey },
-    });
-
-    const command = new PutObjectCommand({
-      Bucket: bucketName,
-      Key: key,
-      ContentType: contentType,
-      ContentLength: fileSize,
-    });
-
-    const uploadUrl = await getSignedUrl(r2Client, command, { expiresIn: 300 });
-    const publicUrl = `${publicBaseUrl}/${key}`;
-
-    return res.json({
-      configured: true,
-      uploadUrl,
-      publicUrl,
-      key,
-      contentType,
-    });
-  } catch (err) {
-    console.error('R2 presign failed:', err instanceof Error ? err.message : err);
-    return res.status(500).json({ error: 'Unable to prepare Cloudflare R2 upload.' });
-  }
 });
 
 // ─── AI Caption Suggestions ───────────────────────────────────────────────
@@ -539,38 +470,6 @@ app.post('/api/ai/dub', async (req, res) => {
   } catch (err) {
     handleAiError(res, err);
   }
-});
-
-// ─── Payment Checkout Intent (Server-Verified Only) ───────────────────────
-const checkoutSchema = z.object({
-  planId: z.enum(['plus', 'gold', 'elite', 'golden_star']),
-  billingCycle: z.enum(['monthly', 'quarterly', 'half_yearly', 'yearly']),
-  amount: z.number().positive().max(1000000),
-  currency: z.string().min(3).max(5).default('INR'),
-});
-
-app.post('/api/payments/checkout', (req, res) => {
-  const parsed = checkoutSchema.safeParse(req.body);
-  if (!parsed.success) {
-    return res.status(400).json({ error: 'Invalid checkout request' });
-  }
-  const reference = `STK-${Date.now()}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
-  const providerConfigured = Boolean(process.env.STRIPE_SECRET_KEY || process.env.RAZORPAY_KEY_SECRET);
-  res.json({
-    reference,
-    status: 'pending_verification',
-    providerConfigured,
-    message: providerConfigured
-      ? 'Checkout session prepared. Activation occurs strictly after verified payment webhook.'
-      : 'Payment gateway credentials (STRIPE_SECRET_KEY or RAZORPAY_KEY_SECRET) are not configured yet. Your request is logged as pending_verification — paid benefits are never activated from client-side confirmation alone.',
-  });
-});
-
-// Webhook stub ready for signed provider verification
-app.post('/api/payments/webhook', (_req, res) => {
-  res.status(501).json({
-    error: 'Configure STRIPE_WEBHOOK_SECRET or RAZORPAY_WEBHOOK_SECRET to verify live payment webhooks.',
-  });
 });
 
 // ─── Cloud SQL PostgreSQL Sync & Zero-Loss Migration API ──────────────────

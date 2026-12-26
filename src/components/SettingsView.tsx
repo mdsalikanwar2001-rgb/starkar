@@ -44,9 +44,9 @@ import {
   Wallet,
   Wifi,
 } from 'lucide-react';
-import { collection, doc, getDoc, getDocs, query, where } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, query, where } from '../lib/db';
 import { useAuth } from '../contexts/AuthContext';
-import { db } from '../lib/firebase';
+import { db } from '../lib/db';
 import { resolveMonetizationConfig } from '../lib/monetization';
 import type { AppSettings, NavRoute } from '../lib/types';
 import { GroupLabel, SettingRow, SettingsPage } from './settings/SettingsPrimitives';

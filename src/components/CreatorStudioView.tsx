@@ -35,9 +35,9 @@ import {
   query,
   serverTimestamp,
   where,
-} from 'firebase/firestore';
+} from '../lib/db';
 import { useAuth } from '../contexts/AuthContext';
-import { db } from '../lib/firebase';
+import { db } from '../lib/db';
 import { uploadPhotoToCloudinary } from '../lib/cloudinary';
 import { formatCompactNumber } from '../lib/media';
 import { resolveMonetizationConfig } from '../lib/monetization';

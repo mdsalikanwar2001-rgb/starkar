@@ -41,9 +41,9 @@ import {
   setDoc,
   updateDoc,
   where,
-} from 'firebase/firestore';
+} from '../lib/db';
 import { useAuth } from '../contexts/AuthContext';
-import { OperationType, db, handleFirestoreError } from '../lib/firebase';
+import { OperationType, db, handleFirestoreError } from '../lib/db';
 import { formatCompactNumber, formatRelativeTime, isVideoMedia } from '../lib/media';
 import { recordUniqueStoryView, recordUniqueView } from '../lib/views';
 import type { CommentItem, Post, PublicProfile, Reel, Story, StoryReactionUser } from '../lib/types';

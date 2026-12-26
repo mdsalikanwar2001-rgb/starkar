@@ -1,14 +1,33 @@
 import type { Request, Response, NextFunction } from 'express';
-import type { DecodedIdToken } from 'firebase-admin/auth';
-import { adminAuth } from '../lib/firebase-admin.ts';
+import { createClient } from '@supabase/supabase-js';
 
 export const BOOTSTRAPPED_ADMIN_EMAILS = [
   'mdsalikanwar2001@gmail.com',
   'aakif70700@gmail.com',
 ];
 
+export interface AuthUserPayload {
+  uid: string;
+  email: string;
+  emailVerified: boolean;
+}
+
 export interface AuthRequest extends Request {
-  user?: DecodedIdToken;
+  user?: AuthUserPayload;
+}
+
+function getServerSupabase() {
+  const url = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').trim();
+  const key = (
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.VITE_SUPABASE_ANON_KEY ||
+    process.env.SUPABASE_ANON_KEY ||
+    ''
+  ).trim();
+  if (!url || !key) return null;
+  return createClient(url, key, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
 }
 
 export const requireAuth = async (
@@ -28,14 +47,29 @@ export const requireAuth = async (
     return;
   }
 
+  const supabase = getServerSupabase();
+  if (!supabase) {
+    res.status(503).json({
+      error: 'Supabase is not configured. Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in Settings > Secrets.',
+    });
+    return;
+  }
+
   try {
-    req.user = await adminAuth.verifyIdToken(token);
+    const { data, error } = await supabase.auth.getUser(token);
+    if (error || !data.user) {
+      res.status(401).json({ error: 'Unauthorized: Invalid session token' });
+      return;
+    }
+    req.user = {
+      uid: data.user.id,
+      email: (data.user.email || '').toLowerCase(),
+      emailVerified: Boolean(data.user.email_confirmed_at),
+    };
     next();
-    return;
-  } catch (error) {
-    console.error('Error verifying Firebase ID token:', error);
-    res.status(401).json({ error: 'Unauthorized: Invalid token' });
-    return;
+  } catch (err) {
+    console.error('Supabase JWT verification failed:', err);
+    res.status(401).json({ error: 'Unauthorized: Token verification failed' });
   }
 };
 

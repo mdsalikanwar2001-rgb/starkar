@@ -47,9 +47,9 @@ import {
   setDoc,
   updateDoc,
   where,
-} from 'firebase/firestore';
+} from '../lib/db';
 import { useAuth } from '../contexts/AuthContext';
-import { OperationType, db, handleFirestoreError } from '../lib/firebase';
+import { OperationType, db, handleFirestoreError } from '../lib/db';
 import { uploadPhotoToCloudinary } from '../lib/cloudinary';
 import { formatCompactNumber, isVideoMedia, sanitizeUsername } from '../lib/media';
 import type { NavRoute, Post, PublicProfile, Reel } from '../lib/types';

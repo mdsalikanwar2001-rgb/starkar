@@ -1,4 +1,4 @@
-import { Timestamp } from 'firebase/firestore';
+import { Timestamp } from './db';
 
 export type SubscriptionTier = 'free' | 'plus' | 'gold' | 'elite';
 export type AdminRoleName = 'super_admin' | 'admin' | 'moderator' | 'finance_manager' | 'support_agent';

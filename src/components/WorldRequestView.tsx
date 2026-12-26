@@ -17,7 +17,7 @@ import {
   setDoc,
   updateDoc,
   where,
-} from 'firebase/firestore';
+} from '../lib/db';
 import {
   Crown,
   LogOut,
@@ -33,7 +33,7 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import { db } from '../lib/firebase';
+import { db } from '../lib/db';
 import { useAuth } from '../contexts/AuthContext';
 import type {
   PresenceDoc,

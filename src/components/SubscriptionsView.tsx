@@ -23,9 +23,9 @@ import {
   query,
   serverTimestamp,
   where,
-} from 'firebase/firestore';
+} from '../lib/db';
 import { useAuth } from '../contexts/AuthContext';
-import { OperationType, db, handleFirestoreError } from '../lib/firebase';
+import { OperationType, db, handleFirestoreError } from '../lib/db';
 import { uploadPhotoToCloudinary } from '../lib/cloudinary';
 import { formatRelativeTime } from '../lib/media';
 import type { AppSettings, SubscriptionPlan, TransactionRecord } from '../lib/types';

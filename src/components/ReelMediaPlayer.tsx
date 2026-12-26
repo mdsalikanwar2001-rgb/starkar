@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Loader2, Volume2, VolumeX } from 'lucide-react';
-import { collection, getDocs, limit, query } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { collection, getDocs, limit, query } from '../lib/db';
+import { db } from '../lib/db';
 import {
   getSharedAudioElement,
   isDemoAudioTrack,

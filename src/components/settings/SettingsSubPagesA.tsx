@@ -33,10 +33,10 @@ import {
   serverTimestamp,
   updateDoc,
   where,
-} from 'firebase/firestore';
+} from '../../lib/db';
 import { useAuth } from '../../contexts/AuthContext';
 import { hashLockPin } from '../../lib/crypto';
-import { db } from '../../lib/firebase';
+import { db } from '../../lib/db';
 import type { NavRoute, Post, Reel, Story } from '../../lib/types';
 import type { resolveMonetizationConfig } from '../../lib/monetization';
 import { Avatar } from '../BrandMark';

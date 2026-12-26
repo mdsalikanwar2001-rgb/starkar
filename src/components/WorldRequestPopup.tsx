@@ -11,8 +11,8 @@ import {
   setDoc,
   updateDoc,
   where,
-} from 'firebase/firestore';
-import { db } from '../lib/firebase';
+} from '../lib/db';
+import { db } from '../lib/db';
 import { useAuth } from '../contexts/AuthContext';
 import type { WorldMode, WorldRequest, WorldRoom } from '../lib/types';
 import { Avatar } from './BrandMark';

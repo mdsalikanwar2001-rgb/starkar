@@ -28,9 +28,9 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
-} from 'firebase/firestore';
+} from '../lib/db';
 import { useAuth } from '../contexts/AuthContext';
-import { db } from '../lib/firebase';
+import { db } from '../lib/db';
 import { formatCompactNumber, formatRelativeTime, isVideoMedia } from '../lib/media';
 import { recordUniqueView } from '../lib/views';
 import type { CommentItem, Post, Reel } from '../lib/types';

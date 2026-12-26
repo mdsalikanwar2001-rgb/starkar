@@ -1,47 +1,23 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import type { User as SupabaseUser } from '@supabase/supabase-js';
 import {
-  AuthCredential,
-  ConfirmationResult,
-  GoogleAuthProvider,
-  RecaptchaVerifier,
-  User,
-  createUserWithEmailAndPassword,
-  fetchSignInMethodsForEmail,
-  getRedirectResult,
-  linkWithCredential,
-  linkWithPopup,
-  onAuthStateChanged,
-  sendPasswordResetEmail,
-  signInWithEmailAndPassword,
-  signInWithPhoneNumber,
-  signInWithPopup,
-  signInWithRedirect,
-  signOut,
-  updateProfile,
-} from 'firebase/auth';
-import {
+  BOOTSTRAPPED_ADMIN_EMAILS,
+  OperationType,
   collection,
+  db,
   doc,
+  ensureSupabase,
   getDoc,
   getDocs,
+  handleFirestoreError,
   onSnapshot,
   query,
   serverTimestamp,
   setDoc,
+  testConnection,
   updateDoc,
   where,
-} from 'firebase/firestore';
-import {
-  BOOTSTRAPPED_ADMIN_EMAILS,
-  OperationType,
-  auth,
-  authFetch,
-  authPersistenceReady,
-  db,
-  googleProvider,
-  handleFirestoreError,
-  testConnection,
-} from '../lib/firebase';
+} from '../lib/db';
 import { TRANSLATIONS } from '../lib/i18n';
 import { sanitizeUsername } from '../lib/media';
 import type {
@@ -52,14 +28,57 @@ import type {
   UserPrivate,
 } from '../lib/types';
 
+export interface AuthUser {
+  uid: string;
+  email: string | null;
+  displayName: string | null;
+  photoURL: string | null;
+  phoneNumber: string | null;
+  emailVerified: boolean;
+  providerData: { providerId: string; email: string | null }[];
+}
+
+function mapSupabaseUser(user: SupabaseUser | null): AuthUser | null {
+  if (!user) return null;
+  const meta = (user.user_metadata || {}) as Record<string, unknown>;
+  const displayName =
+    (typeof meta.display_name === 'string' && meta.display_name) ||
+    (typeof meta.full_name === 'string' && meta.full_name) ||
+    (typeof meta.name === 'string' && meta.name) ||
+    null;
+  const photoURL =
+    (typeof meta.avatar_url === 'string' && meta.avatar_url) ||
+    (typeof meta.picture === 'string' && meta.picture) ||
+    null;
+  const providers = Array.isArray(user.identities)
+    ? user.identities.map((id) => ({
+        providerId: id.provider,
+        email: user.email || null,
+      }))
+    : [];
+  return {
+    uid: user.id,
+    email: user.email || null,
+    displayName,
+    photoURL,
+    phoneNumber: user.phone || null,
+    emailVerified: Boolean(user.email_confirmed_at),
+    providerData: providers,
+  };
+}
+
 interface AuthContextValue {
-  firebaseUser: User | null;
+  firebaseUser: AuthUser | null;
   profile: PublicProfile | null;
   privateData: UserPrivate | null;
   authReady: boolean;
   profileLoaded: boolean;
+  profileLoadError: string | null;
+  retryProfileLoad: () => void;
   authError: unknown | null;
   clearAuthError: () => void;
+  googleOAuthUrl: string | null;
+  clearGoogleOAuthUrl: () => void;
   needsProfileSetup: boolean;
   isAdmin: boolean;
   adminRole: AdminRoleName | null;
@@ -74,8 +93,12 @@ interface AuthContextValue {
   linkGoogleAccount: () => Promise<void>;
   checkEmailExists: (email: string) => Promise<{ exists: boolean; methods: string[] }>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
-  signUpWithEmail: (email: string, password: string, displayName: string) => Promise<void>;
-  sendPhoneOtp: (phoneNumber: string, containerId: string) => Promise<void>;
+  signUpWithEmail: (
+    email: string,
+    password: string,
+    displayName: string,
+  ) => Promise<{ needsConfirmation?: boolean }>;
+  sendPhoneOtp: (phoneNumber: string, containerId?: string) => Promise<void>;
   confirmPhoneOtp: (otpCode: string) => Promise<void>;
   sendResetEmail: (email: string) => Promise<void>;
   completeProfileSetup: (data: {
@@ -95,140 +118,150 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
-const USE_POPUP_SESSION_KEY = 'starkar_use_popup_auth';
-
-function isInstalledPWA(): boolean {
-  if (typeof window === 'undefined') return false;
-  return (
-    window.matchMedia?.('(display-mode: standalone)').matches ||
-    window.matchMedia?.('(display-mode: fullscreen)').matches ||
-    (window.navigator as { standalone?: boolean }).standalone === true
-  );
-}
-
-function shouldUseRedirectAuth(): boolean {
-  if (typeof window === 'undefined') return false;
-  // Inside cross-origin iframes (such as AI Studio preview), popup is required.
-  try {
-    if (window.self !== window.top) return false;
-  } catch {
-    return false;
-  }
-  // If redirect already failed in this session, prefer popup automatically.
-  try {
-    if (window.sessionStorage.getItem(USE_POPUP_SESSION_KEY) === '1') {
-      return false;
-    }
-  } catch {
-    // ignore storage restriction
-  }
-  // Chrome Android / Desktop Installed PWAs work reliably with popup (Custom Tab)
-  // because cross-origin redirects suffer from third-party storage partitioning.
-  if (isInstalledPWA()) {
-    return false;
-  }
-  const ua = window.navigator.userAgent || '';
-  const isMobileOrWebView =
-    /\bwv\b/i.test(ua) || /(android|iphone|ipad|ipod|mobile)/i.test(ua);
-  return isMobileOrWebView;
-}
-
-function refreshServiceWorkerInBackground(): void {
-  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
-  navigator.serviceWorker
-    .getRegistrations()
-    .then((regs) => {
-      regs.forEach((reg) => {
-        reg.update().catch(() => {});
-      });
-    })
-    .catch(() => {});
-}
-
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [profile, setProfile] = useState<PublicProfile | null>(null);
   const [privateData, setPrivateData] = useState<UserPrivate | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authError, setAuthError] = useState<unknown | null>(null);
+  const [googleOAuthUrl, setGoogleOAuthUrl] = useState<string | null>(null);
   const [profileLoaded, setProfileLoaded] = useState(false);
   const [profileDocMissing, setProfileDocMissing] = useState(false);
+  const [profileLoadError, setProfileLoadError] = useState<string | null>(null);
+  const [profileRetryNonce, setProfileRetryNonce] = useState(0);
   const [adminRole, setAdminRole] = useState<AdminRoleName | null>(null);
   const [theme, setThemeState] = useState<AppTheme>('dark');
   const [language, setLanguageState] = useState<AppLanguage>('en');
-  const recaptchaRef = React.useRef<RecaptchaVerifier | null>(null);
-  const phoneConfirmationRef = React.useRef<ConfirmationResult | null>(null);
+  const pendingPhoneRef = React.useRef<string>('');
   const userDocCheckedRef = React.useRef<string | null>(null);
-  const pendingGoogleCredRef = React.useRef<AuthCredential | null>(null);
+  const currentUidRef = React.useRef<string | null>(null);
 
   useEffect(() => {
     let active = true;
     let unsubAuth: (() => void) | null = null;
+    let unsubWindow: (() => void) | null = null;
     void testConnection();
 
-    void authPersistenceReady.finally(() => {
-      if (!active) return;
+    // Parse any OAuth error parameters returned in query or hash
+    if (typeof window !== 'undefined') {
+      try {
+        const url = new URL(window.location.href);
+        const hashParams = new URLSearchParams(url.hash.replace(/^#/, ''));
+        const oauthErr =
+          url.searchParams.get('error_description') ||
+          url.searchParams.get('error') ||
+          hashParams.get('error_description') ||
+          hashParams.get('error');
+        if (oauthErr) {
+          setAuthError(new Error(oauthErr));
+          url.searchParams.delete('error');
+          url.searchParams.delete('error_description');
+          url.searchParams.delete('error_code');
+          window.history.replaceState(null, '', url.pathname + url.search);
+        }
+      } catch {
+        // ignore URL parse errors
+      }
+    }
 
-      // Complete pending redirect sign-in if the user signed in via redirect
-      getRedirectResult(auth)
-        .then((result) => {
-          if (result?.user) {
-            setAuthError(null);
-            try {
-              window.sessionStorage.removeItem(USE_POPUP_SESSION_KEY);
-            } catch {
-              // noop
-            }
-          }
-        })
-        .catch((err) => {
-          const code = err?.code || '';
-          console.error('[STARKAR Auth] Google redirect result failed:', {
-            code,
-            message: err?.message,
-            email: err?.customData?.email,
-            domain: typeof window !== 'undefined' ? window.location.hostname : '',
-            online: typeof navigator !== 'undefined' ? navigator.onLine : true,
-            isPWA: isInstalledPWA(),
-            swControlled:
-              typeof navigator !== 'undefined' && 'serviceWorker' in navigator
-                ? Boolean(navigator.serviceWorker.controller)
-                : false,
-            error: err,
-          });
-          // Remember that redirect failed so the next click uses popup directly.
-          try {
-            window.sessionStorage.setItem(USE_POPUP_SESSION_KEY, '1');
-          } catch {
-            // noop
-          }
-          refreshServiceWorkerInBackground();
-          // Do NOT surface false auth/network-request-failed errors from redirect return.
-          if (code === 'auth/network-request-failed' || code === 'auth/internal-error') {
-            return;
-          }
-          setAuthError(err);
-        });
-
-      unsubAuth = onAuthStateChanged(auth, (user) => {
+    void ensureSupabase()
+      .then(async (supabase) => {
         if (!active) return;
-        setFirebaseUser(user);
+
+        // Read persisted local session BEFORE deciding Login vs Home (never logout on refresh!)
+        const { data: sessionRes, error: sessionErr } = await supabase.auth.getSession();
+        if (!active) return;
+        if (sessionErr) {
+          console.error('[STARKAR Auth] Supabase session check failed:', sessionErr.message);
+        }
+        const initialUser = mapSupabaseUser(sessionRes.session?.user ?? null);
+        currentUidRef.current = initialUser?.uid ?? null;
+        setAuthUser(initialUser);
         setProfileDocMissing(false);
-        if (!user) {
+        setProfileLoadError(null);
+        if (!initialUser) {
           setProfile(null);
           setPrivateData(null);
           setAdminRole(null);
           setProfileLoaded(true);
         } else {
           setProfileLoaded(false);
+          // Clean PKCE ?code= / hash tokens once session is resolved
+          if (typeof window !== 'undefined' && (window.location.search.includes('code=') || window.location.hash.includes('access_token='))) {
+            try {
+              const cleanUrl = new URL(window.location.href);
+              cleanUrl.searchParams.delete('code');
+              cleanUrl.searchParams.delete('state');
+              window.history.replaceState(null, '', cleanUrl.pathname + cleanUrl.search);
+            } catch {
+              // ignore
+            }
+          }
         }
         setAuthReady(true);
+
+        const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+          if (!active) return;
+          const nextUser = mapSupabaseUser(session?.user ?? null);
+          const nextUid = nextUser?.uid ?? null;
+          const uidChanged = nextUid !== currentUidRef.current;
+          currentUidRef.current = nextUid;
+          setAuthUser(nextUser);
+          if (nextUser) {
+            setGoogleOAuthUrl(null);
+          }
+          if (!nextUser) {
+            setProfile(null);
+            setPrivateData(null);
+            setAdminRole(null);
+            setProfileDocMissing(false);
+            setProfileLoadError(null);
+            setProfileLoaded(true);
+          } else if (uidChanged) {
+            setProfileDocMissing(false);
+            setProfileLoadError(null);
+            setProfileLoaded(false);
+          }
+          setAuthReady(true);
+        });
+        unsubAuth = () => listener.subscription.unsubscribe();
+
+        // Sync session when returning to preview tab after completing Google OAuth in new tab
+        if (typeof window !== 'undefined') {
+          const syncSessionFromStorage = () => {
+            void supabase.auth.getSession().then(({ data }) => {
+              if (!active) return;
+              const synced = mapSupabaseUser(data.session?.user ?? null);
+              if (synced && synced.uid !== currentUidRef.current) {
+                currentUidRef.current = synced.uid;
+                setAuthUser(synced);
+                setGoogleOAuthUrl(null);
+                setProfileDocMissing(false);
+                setProfileLoadError(null);
+                setProfileLoaded(false);
+              }
+            });
+          };
+          window.addEventListener('focus', syncSessionFromStorage);
+          window.addEventListener('storage', syncSessionFromStorage);
+          unsubWindow = () => {
+            window.removeEventListener('focus', syncSessionFromStorage);
+            window.removeEventListener('storage', syncSessionFromStorage);
+          };
+        }
+      })
+      .catch((err) => {
+        if (!active) return;
+        console.error('[STARKAR Auth] Supabase initialization failed:', err);
+        setAuthError(err);
+        setProfileLoaded(true);
+        setAuthReady(true);
       });
-    });
 
     return () => {
       active = false;
       unsubAuth?.();
+      unsubWindow?.();
     };
   }, []);
 
@@ -242,45 +275,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, [theme]);
 
-  // Listen to user's public profile, private data, and admin role
+  const activeUid = authUser?.uid || null;
+
+  // Listen to user's public profile, private data, and admin role in Supabase Postgres
   useEffect(() => {
-    if (!authReady || !firebaseUser) return;
-    const uid = firebaseUser.uid;
+    if (!authReady || !authUser || !activeUid) return;
+    const uid = activeUid;
 
     const profileRef = doc(db, 'profiles', uid);
     const unsubProfile = onSnapshot(
       profileRef,
       (snap) => {
+        setProfileLoadError(null);
         if (snap.exists()) {
           const loadedProfile = snap.data() as PublicProfile;
           setProfile(loadedProfile);
           setProfileDocMissing(false);
-          // Backfill users/{uid} & atomically sync to Cloud SQL PostgreSQL once per session.
           if (userDocCheckedRef.current !== uid) {
             userDocCheckedRef.current = uid;
-            void authFetch('/api/sql/users/sync', {
-              method: 'POST',
-              body: JSON.stringify({
-                profile: {
-                  username: loadedProfile.username || '',
-                  displayName: loadedProfile.displayName || '',
-                  bio: loadedProfile.bio || '',
-                  avatarUrl: loadedProfile.avatarUrl || '',
-                  coverUrl: loadedProfile.coverUrl || '',
-                  website: loadedProfile.website || '',
-                  location: loadedProfile.location || '',
-                  isPrivate: Boolean(loadedProfile.isPrivate),
-                  isGoldenStar: Boolean(loadedProfile.isGoldenStar),
-                  identityVerified: Boolean(loadedProfile.identityVerified),
-                  subscriptionTier: loadedProfile.subscriptionTier || 'free',
-                  followersCount: loadedProfile.followersCount ?? 0,
-                  followingCount: loadedProfile.followingCount ?? 0,
-                  postsCount: loadedProfile.postsCount ?? 0,
-                  reelsCount: loadedProfile.reelsCount ?? 0,
-                  status: loadedProfile.status || 'active',
-                },
-              }),
-            }).catch(() => {});
             const userDocRef = doc(db, 'users', uid);
             getDoc(userDocRef)
               .then((uSnap) => {
@@ -291,10 +303,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                       uid,
                       username: (loadedProfile.username || '').slice(0, 30),
                       displayName: (loadedProfile.displayName || '').slice(0, 60),
-                      email: (firebaseUser.email?.endsWith('@phone.starkar.app') ? '' : firebaseUser.email || '').slice(0, 160),
-                      phone: (firebaseUser.phoneNumber || '').slice(0, 30),
+                      email: (authUser.email || '').slice(0, 160),
+                      phone: (authUser.phoneNumber || '').slice(0, 30),
                       bio: (loadedProfile.bio || '').slice(0, 240),
-                      avatarUrl: (loadedProfile.avatarUrl || '').slice(0, 180000),
+                      avatarUrl: (loadedProfile.avatarUrl || '').slice(0, 2000),
                       location: (loadedProfile.location || '').slice(0, 80),
                       website: (loadedProfile.website || '').slice(0, 200),
                       isPrivate: Boolean(loadedProfile.isPrivate),
@@ -310,15 +322,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               .catch(() => {});
           }
           setProfileLoaded(true);
-        } else if (!snap.metadata.fromCache) {
+        } else {
           setProfile(null);
           setProfileDocMissing(true);
           setProfileLoaded(true);
         }
       },
       (error) => {
+        const msg = error instanceof Error ? error.message : String(error);
+        console.error('Supabase profile load error:', msg);
+        setProfileLoadError(
+          /app_documents|schema cache|does not exist/i.test(msg)
+            ? 'Supabase table "app_documents" abhi create nahi hui hai. Supabase Dashboard -> SQL Editor me supabase/schema.sql run karein, phir Retry dabayein.'
+            : msg || 'Unable to load profile from Supabase.',
+        );
         setProfileLoaded(true);
-        handleFirestoreError(error, OperationType.GET, `profiles/${uid}`);
       },
     );
 
@@ -331,13 +349,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setPrivateData(data);
           if (data.theme) setThemeState(data.theme);
           if (data.language) setLanguageState(data.language);
-        } else if (!snap.metadata.fromCache) {
+        } else {
           setPrivateData(null);
-          // Auto-initialize users_private ONLY when confirmed missing on server
           const defaultPrivate = {
             uid,
-            email: (firebaseUser.email?.endsWith('@phone.starkar.app') ? '' : firebaseUser.email || '').slice(0, 160),
-            phone: (firebaseUser.phoneNumber || '').slice(0, 30),
+            email: (authUser.email || '').slice(0, 160),
+            phone: (authUser.phoneNumber || '').slice(0, 30),
             language,
             theme,
             lastSeenPrivacy: 'everyone',
@@ -354,22 +371,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
       },
       (error) => {
-        handleFirestoreError(error, OperationType.GET, `users_private/${uid}`);
+        console.error('Supabase private prefs load error:', error);
       },
     );
 
     // Check RBAC role
-    const userEmail = firebaseUser.email?.toLowerCase() || '';
-    if (
-      firebaseUser.emailVerified &&
-      BOOTSTRAPPED_ADMIN_EMAILS.some((e) => e.toLowerCase() === userEmail)
-    ) {
+    const userEmail = (authUser.email || '').toLowerCase();
+    if (BOOTSTRAPPED_ADMIN_EMAILS.some((e) => e.toLowerCase() === userEmail)) {
       setAdminRole('super_admin');
     } else {
       getDoc(doc(db, 'admins', uid))
         .then((snap) => {
           if (snap.exists()) {
-            setAdminRole((snap.data().role as AdminRoleName) || 'admin');
+            setAdminRole((snap.data()?.role as AdminRoleName) || 'admin');
           } else {
             setAdminRole(null);
           }
@@ -381,10 +395,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       unsubProfile();
       unsubPrivate();
     };
-  }, [authReady, firebaseUser]);
+  }, [authReady, activeUid, profileRetryNonce]);
+
+  const retryProfileLoad = () => {
+    setProfileLoadError(null);
+    setProfileLoaded(false);
+    setProfileRetryNonce((n) => n + 1);
+  };
 
   const needsProfileSetup = Boolean(
-    authReady && firebaseUser && profileLoaded && profileDocMissing && !profile,
+    authReady && authUser && profileLoaded && profileDocMissing && !profile && !profileLoadError,
   );
 
   const isAdmin = useMemo(() => adminRole !== null, [adminRole]);
@@ -393,14 +413,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const setTheme = (nextTheme: AppTheme) => {
     setThemeState(nextTheme);
-    if (firebaseUser && privateData) {
-      updateDoc(doc(db, 'users_private', firebaseUser.uid), {
+    if (authUser && privateData) {
+      updateDoc(doc(db, 'users_private', authUser.uid), {
         theme: nextTheme,
         updatedAt: serverTimestamp(),
       }).catch(() => {});
       setDoc(
-        doc(db, 'users', firebaseUser.uid),
-        { uid: firebaseUser.uid, theme: nextTheme, updatedAt: serverTimestamp() },
+        doc(db, 'users', authUser.uid),
+        { uid: authUser.uid, theme: nextTheme, updatedAt: serverTimestamp() },
         { merge: true },
       ).catch(() => {});
     }
@@ -408,225 +428,164 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const setLanguage = (nextLang: AppLanguage) => {
     setLanguageState(nextLang);
-    if (firebaseUser && privateData) {
-      updateDoc(doc(db, 'users_private', firebaseUser.uid), {
+    if (authUser && privateData) {
+      updateDoc(doc(db, 'users_private', authUser.uid), {
         language: nextLang,
         updatedAt: serverTimestamp(),
       }).catch(() => {});
       setDoc(
-        doc(db, 'users', firebaseUser.uid),
-        { uid: firebaseUser.uid, language: nextLang, updatedAt: serverTimestamp() },
+        doc(db, 'users', authUser.uid),
+        { uid: authUser.uid, language: nextLang, updatedAt: serverTimestamp() },
         { merge: true },
       ).catch(() => {});
     }
   };
 
   const clearAuthError = () => setAuthError(null);
+  const clearGoogleOAuthUrl = () => setGoogleOAuthUrl(null);
 
-  const signInWithGooglePopup = async () => {
+  const startGoogleOAuth = async () => {
     setAuthError(null);
+    setGoogleOAuthUrl(null);
+    const supabase = await ensureSupabase();
+    const redirectTo =
+      typeof window !== 'undefined'
+        ? `${window.location.origin}${window.location.pathname}`
+        : undefined;
+
+    let inIframe = false;
     try {
-      // Keep signInWithPopup synchronous inside the click gesture (no preceding await).
-      await signInWithPopup(auth, googleProvider);
-    } catch (err: unknown) {
-      // If the popup actually completed auth despite a transient COOP close error, proceed cleanly
-      if (auth.currentUser) return;
-      const firebaseErr = err as { code?: string; message?: string; customData?: { email?: string } };
-      if (firebaseErr?.code === 'auth/account-exists-with-different-credential') {
-        const cred = GoogleAuthProvider.credentialFromError(err as any);
-        if (cred) {
-          pendingGoogleCredRef.current = cred;
-        }
+      inIframe = typeof window !== 'undefined' && window.self !== window.top;
+    } catch {
+      inIframe = true;
+    }
+
+    const { data, error } = await supabase.auth.signInWithOAuth({
+      provider: 'google',
+      options: {
+        redirectTo,
+        skipBrowserRedirect: inIframe,
+        queryParams: { prompt: 'select_account' },
+      },
+    });
+    if (error) {
+      setAuthError(error);
+      throw error;
+    }
+    if (inIframe) {
+      const oauthUrl = (data?.url || '').trim();
+      if (!oauthUrl || !/^https:\/\//i.test(oauthUrl)) {
+        const err = new Error('Google Sign-In link could not be generated. Please use Email login or check Supabase Google Provider settings.');
+        setAuthError(err);
+        throw err;
       }
-      console.error('[STARKAR Auth] Google popup sign-in failed:', {
-        code: firebaseErr?.code,
-        message: firebaseErr?.message,
-        email: firebaseErr?.customData?.email,
-        domain: typeof window !== 'undefined' ? window.location.hostname : '',
-        online: typeof navigator !== 'undefined' ? navigator.onLine : true,
-        isPWA: isInstalledPWA(),
-        swControlled:
-          typeof navigator !== 'undefined' && 'serviceWorker' in navigator
-            ? Boolean(navigator.serviceWorker.controller)
-            : false,
-        error: err,
-      });
-      if (firebaseErr?.code === 'auth/network-request-failed') {
-        refreshServiceWorkerInBackground();
-      }
-      throw err;
+      setGoogleOAuthUrl(oauthUrl);
     }
   };
 
-  const signInWithGoogleRedirect = async () => {
-    setAuthError(null);
-    try {
-      await signInWithRedirect(auth, googleProvider);
-    } catch (err: unknown) {
-      const firebaseErr = err as { code?: string; message?: string; customData?: { email?: string } };
-      if (firebaseErr?.code === 'auth/account-exists-with-different-credential') {
-        const cred = GoogleAuthProvider.credentialFromError(err as any);
-        if (cred) {
-          pendingGoogleCredRef.current = cred;
-        }
-      }
-      console.error('[STARKAR Auth] Google redirect sign-in failed:', {
-        code: firebaseErr?.code,
-        message: firebaseErr?.message,
-        email: firebaseErr?.customData?.email,
-        domain: typeof window !== 'undefined' ? window.location.hostname : '',
-        online: typeof navigator !== 'undefined' ? navigator.onLine : true,
-        isPWA: isInstalledPWA(),
-        swControlled:
-          typeof navigator !== 'undefined' && 'serviceWorker' in navigator
-            ? Boolean(navigator.serviceWorker.controller)
-            : false,
-        error: err,
-      });
-      try {
-        window.sessionStorage.setItem(USE_POPUP_SESSION_KEY, '1');
-      } catch {
-        // noop
-      }
-      refreshServiceWorkerInBackground();
-      throw err;
-    }
-  };
+  const signInWithGoogle = startGoogleOAuth;
+  const signInWithGooglePopup = startGoogleOAuth;
+  const signInWithGoogleRedirect = startGoogleOAuth;
+  const linkGoogleAccount = startGoogleOAuth;
 
-  const signInWithGoogle = async () => {
-    if (shouldUseRedirectAuth()) {
-      try {
-        await signInWithGoogleRedirect();
-        return;
-      } catch (err: unknown) {
-        const code = (err as { code?: string })?.code || '';
-        if (code === 'auth/cancelled-popup-request') {
-          throw err;
-        }
-        // Automatically retry with popup whenever redirect fails.
-        await signInWithGooglePopup();
-        return;
-      }
-    }
-    try {
-      await signInWithGooglePopup();
-    } catch (err: unknown) {
-      const code = (err as { code?: string })?.code || '';
-      if (
-        code === 'auth/popup-blocked' ||
-        code === 'auth/operation-not-supported-in-this-environment'
-      ) {
-        // Fallback to redirect only when outside an iframe
-        try {
-          if (window.self === window.top) {
-            await signInWithGoogleRedirect();
-            return;
-          }
-        } catch {
-          // Stay with original popup error inside cross-origin iframe
-        }
-      }
-      throw err;
-    }
-  };
-
-  const linkGoogleAccount = async () => {
-    if (!auth.currentUser) throw new Error('Must be signed in to link Google account.');
-    await linkWithPopup(auth.currentUser, googleProvider);
-  };
-
-  const checkEmailExists = async (email: string): Promise<{ exists: boolean; methods: string[] }> => {
-    const cleanEmail = email.trim();
-    if (!cleanEmail) return { exists: false, methods: [] };
-    try {
-      const methods = await fetchSignInMethodsForEmail(auth, cleanEmail);
-      return {
-        exists: methods.length > 0,
-        methods,
-      };
-    } catch (err: unknown) {
-      const code = (err as { code?: string })?.code || '';
-      if (code === 'auth/email-already-in-use') {
-        return { exists: true, methods: ['password'] };
-      }
-      return { exists: false, methods: [] };
-    }
+  const checkEmailExists = async (_email: string): Promise<{ exists: boolean; methods: string[] }> => {
+    return { exists: false, methods: [] };
   };
 
   const signInWithEmail = async (email: string, password: string) => {
-    const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
-    // Link pending Google credential if user had attempted Google sign-in previously
-    if (pendingGoogleCredRef.current && cred.user) {
-      try {
-        await linkWithCredential(cred.user, pendingGoogleCredRef.current);
-        pendingGoogleCredRef.current = null;
-        console.log('[STARKAR Auth] Successfully linked Google credential to existing Email account!');
-      } catch (linkErr) {
-        console.warn('[STARKAR Auth] Auto-link Google credential warning:', linkErr);
-      }
+    setAuthError(null);
+    const supabase = await ensureSupabase();
+    const { error } = await supabase.auth.signInWithPassword({
+      email: email.trim(),
+      password,
+    });
+    if (error) {
+      throw new Error(error.message || 'Invalid email or password.');
     }
   };
 
-  const signUpWithEmail = async (email: string, password: string, displayName: string) => {
-    const cleanEmail = email.trim();
-    // 1. FIRST check if this email already exists in Firebase Auth
-    try {
-      const methods = await fetchSignInMethodsForEmail(auth, cleanEmail);
-      if (methods && methods.length > 0) {
-        if (methods.includes('google.com') && !methods.includes('password')) {
-          const err = new Error('Aapne is Email se pehle Google se Login kiya tha, Google se Login karein.');
-          (err as { code?: string }).code = 'auth/account-exists-with-different-credential';
-          throw err;
-        }
+  const signUpWithEmail = async (
+    email: string,
+    password: string,
+    displayName: string,
+  ): Promise<{ needsConfirmation?: boolean }> => {
+    setAuthError(null);
+    const supabase = await ensureSupabase();
+    const emailRedirectTo =
+      typeof window !== 'undefined'
+        ? `${window.location.origin}${window.location.pathname}`
+        : undefined;
+    const { data, error } = await supabase.auth.signUp({
+      email: email.trim(),
+      password,
+      options: {
+        emailRedirectTo,
+        data: {
+          display_name: displayName.trim().slice(0, 60),
+          full_name: displayName.trim().slice(0, 60),
+        },
+      },
+    });
+    if (error) {
+      if (/already registered|already exists/i.test(error.message)) {
         const err = new Error('Is Email se Account pehle se bana hua hai! Please Login karein.');
         (err as { code?: string }).code = 'auth/email-already-in-use';
         throw err;
       }
-    } catch (checkErr: unknown) {
-      const c = (checkErr as { code?: string })?.code || '';
-      if (c === 'auth/email-already-in-use' || c === 'auth/account-exists-with-different-credential') {
-        throw checkErr;
-      }
+      throw new Error(error.message || 'Unable to create account.');
     }
-
-    const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
-    if (displayName.trim()) {
-      await updateProfile(cred.user, { displayName: displayName.trim().slice(0, 60) });
+    if (data.user && !data.session) {
+      return { needsConfirmation: true };
     }
+    return { needsConfirmation: false };
   };
 
-  const sendPhoneOtp = async (phoneNumber: string, containerId: string) => {
+  const sendPhoneOtp = async (phoneNumber: string, _containerId?: string) => {
     const cleanPhone = phoneNumber.replace(/\s+/g, '');
     if (!/^\+[1-9]\d{7,14}$/.test(cleanPhone)) {
       throw new Error('Kripya country code ke saath sahi mobile number dalein (jaise +919876543210).');
     }
-    if (recaptchaRef.current) {
-      try {
-        recaptchaRef.current.clear();
-      } catch {
-        // ignore stale verifier
-      }
-      recaptchaRef.current = null;
+    const supabase = await ensureSupabase();
+    const { error } = await supabase.auth.signInWithOtp({ phone: cleanPhone });
+    if (error) {
+      throw new Error(error.message || 'Unable to send OTP.');
     }
-    const verifier = new RecaptchaVerifier(auth, containerId, { size: 'invisible' });
-    recaptchaRef.current = verifier;
-    phoneConfirmationRef.current = await signInWithPhoneNumber(auth, cleanPhone, verifier);
+    pendingPhoneRef.current = cleanPhone;
   };
 
   const confirmPhoneOtp = async (otpCode: string) => {
-    if (!phoneConfirmationRef.current) {
+    const phone = pendingPhoneRef.current;
+    if (!phone) {
       throw new Error('Pehle OTP bhejein, phir code verify karein.');
     }
     const code = otpCode.trim();
     if (code.length < 4) {
       throw new Error('Sahi OTP code dalein.');
     }
-    await phoneConfirmationRef.current.confirm(code);
-    phoneConfirmationRef.current = null;
+    const supabase = await ensureSupabase();
+    const { error } = await supabase.auth.verifyOtp({
+      phone,
+      token: code,
+      type: 'sms',
+    });
+    if (error) {
+      throw new Error(error.message || 'Invalid OTP code.');
+    }
+    pendingPhoneRef.current = '';
   };
 
   const sendResetEmail = async (email: string) => {
-    await sendPasswordResetEmail(auth, email.trim());
+    const supabase = await ensureSupabase();
+    const redirectTo =
+      typeof window !== 'undefined'
+        ? `${window.location.origin}${window.location.pathname}`
+        : undefined;
+    const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+      redirectTo,
+    });
+    if (error) {
+      throw new Error(error.message || 'Unable to send reset email.');
+    }
   };
 
   const completeProfileSetup = async (data: {
@@ -640,12 +599,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     payoutQrUrl?: string;
     payoutUpiId?: string;
   }) => {
-    if (!firebaseUser) return;
-    const uid = firebaseUser.uid;
+    if (!authUser) return;
+    const uid = authUser.uid;
     const cleanUsername = sanitizeUsername(data.username);
     const cleanDisplayName = (data.displayName.trim() || 'STARKAR Member').slice(0, 60);
 
-    // Check username uniqueness across active profiles (matches Firestore list rule)
     let takenByOther = false;
     try {
       const dupSnap = await getDocs(
@@ -669,7 +627,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         username: cleanUsername,
         displayName: cleanDisplayName,
         bio: data.bio.trim().slice(0, 240),
-        avatarUrl: (data.avatarUrl || firebaseUser.photoURL || '').slice(0, 180000),
+        avatarUrl: (data.avatarUrl || authUser.photoURL || '').slice(0, 2000),
         coverUrl: '',
         website: data.website.trim().slice(0, 200),
         location: data.location.trim().slice(0, 80),
@@ -689,13 +647,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       };
       await setDoc(doc(db, 'profiles', uid), profilePayload);
 
-      const syntheticPhone = firebaseUser.email?.endsWith('@phone.starkar.app')
-        ? firebaseUser.email.replace('@phone.starkar.app', '')
-        : '';
       const privatePayload = {
         uid,
-        email: (syntheticPhone ? '' : firebaseUser.email || '').slice(0, 160),
-        phone: (firebaseUser.phoneNumber || syntheticPhone || '').slice(0, 30),
+        email: (authUser.email || '').slice(0, 160),
+        phone: (authUser.phoneNumber || '').slice(0, 30),
         language,
         theme,
         lastSeenPrivacy: 'everyone',
@@ -706,7 +661,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         mutedIds: [],
         closeFriendsIds: [],
         savedPostIds: [],
-        ...(data.payoutQrUrl ? { payoutQrUrl: data.payoutQrUrl.slice(0, 180000) } : {}),
+        ...(data.payoutQrUrl ? { payoutQrUrl: data.payoutQrUrl.slice(0, 2000) } : {}),
         ...(data.payoutUpiId?.trim() ? { payoutUpiId: data.payoutUpiId.trim().slice(0, 100) } : {}),
         updatedAt: serverTimestamp(),
       };
@@ -743,8 +698,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const updatePrivatePrefs = async (patch: Partial<UserPrivate>) => {
-    if (!firebaseUser) return;
-    const uid = firebaseUser.uid;
+    if (!authUser) return;
+    const uid = authUser.uid;
     try {
       const ref = doc(db, 'users_private', uid);
 
@@ -754,7 +709,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         lockChatPinHash: 128,
         appLockPinHash: 128,
         avatarStyle: 40,
-        payoutQrUrl: 180000,
+        payoutQrUrl: 2000,
         payoutUpiId: 100,
         hiddenCommentWords: 500,
         birthday: 20,
@@ -809,12 +764,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       const sanitizeEntry = (key: string, val: unknown): unknown => {
         if (val === undefined || val === null) return undefined;
-        // Preserve Firestore FieldValue sentinels (e.g., arrayUnion, arrayRemove, serverTimestamp)
         if (
           typeof val === 'object' &&
           !Array.isArray(val) &&
-          ('_methodName' in (val as Record<string, unknown>) ||
-            typeof (val as { isEqual?: unknown }).isEqual === 'function')
+          '__starkarOp' in (val as Record<string, unknown>)
         ) {
           return val;
         }
@@ -843,72 +796,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
-      if (!privateData) {
-        const initialDoc: Record<string, unknown> = {
-          uid,
-          email: (firebaseUser.email?.endsWith('@phone.starkar.app') ? '' : firebaseUser.email || '').slice(0, 160),
-          phone: (firebaseUser.phoneNumber || '').slice(0, 30),
-          language,
-          theme,
-          lastSeenPrivacy: 'everyone',
-          readReceiptsEnabled: true,
-          twoFactorEnabled: false,
-          blockedIds: [],
-          restrictedIds: [],
-          mutedIds: [],
-          closeFriendsIds: [],
-          savedPostIds: [],
-          ...safePatch,
-          updatedAt: serverTimestamp(),
-        };
-        await setDoc(ref, initialDoc, { merge: true });
-      } else {
-        try {
-          await updateDoc(ref, safePatch);
-        } catch {
-          const sanitizedExisting: Record<string, unknown> = {};
-          for (const [k, v] of Object.entries(privateData as unknown as Record<string, unknown>)) {
-            if (!ALLOWED_KEYS.has(k)) continue;
-            const cleanVal = sanitizeEntry(k, v);
-            if (cleanVal !== undefined) {
-              sanitizedExisting[k] = cleanVal;
-            }
-          }
-          const fallbackDoc: Record<string, unknown> = {
-            ...sanitizedExisting,
-            email: (firebaseUser.email?.endsWith('@phone.starkar.app') ? '' : firebaseUser.email || '').slice(0, 160),
-            phone: (firebaseUser.phoneNumber || '').slice(0, 30),
-            language: privateData?.language || language,
-            theme: privateData?.theme || theme,
-            ...safePatch,
-            uid,
-            updatedAt: serverTimestamp(),
-          };
-          await setDoc(ref, fallbackDoc, { merge: true });
-        }
-      }
+      await setDoc(ref, { uid, ...safePatch }, { merge: true });
 
-      const settingsMirror: Record<string, unknown> = {};
-      if ('lastSeenPrivacy' in patch) settingsMirror.lastSeenPrivacy = patch.lastSeenPrivacy;
-      if ('readReceiptsEnabled' in patch) settingsMirror.readReceiptsEnabled = patch.readReceiptsEnabled;
-      if ('twoFactorEnabled' in patch) settingsMirror.twoFactorEnabled = patch.twoFactorEnabled;
-      if ('hideLikeCounts' in patch) settingsMirror.hideLikeCounts = patch.hideLikeCounts;
-      if ('allowComments' in patch) settingsMirror.allowComments = patch.allowComments;
-      if ('allowStoryReplies' in patch) settingsMirror.allowStoryReplies = patch.allowStoryReplies;
-      if ('showActivityStatus' in patch) settingsMirror.showActivityStatus = patch.showActivityStatus;
-      if ('dailyTimeLimitMinutes' in patch) settingsMirror.dailyTimeLimitMinutes = patch.dailyTimeLimitMinutes;
-      if ('pushNotifications' in patch) settingsMirror.pushNotifications = patch.pushNotifications;
-      if ('dataSaverMode' in patch) settingsMirror.dataSaverMode = patch.dataSaverMode;
-
-      const userMirror: Record<string, unknown> = {
-        uid,
-        updatedAt: serverTimestamp(),
-      };
+      const userMirror: Record<string, unknown> = { uid, updatedAt: serverTimestamp() };
       if (patch.theme) userMirror.theme = patch.theme;
       if (patch.language) userMirror.language = patch.language;
-      if (Object.keys(settingsMirror).length > 0) {
-        userMirror.settings = settingsMirror;
-      }
       setDoc(doc(db, 'users', uid), userMirror, { merge: true }).catch(() => {});
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `users_private/${uid}`);
@@ -921,19 +813,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // ignore
     }
-    await signOut(auth);
+    const supabase = await ensureSupabase();
+    await supabase.auth.signOut();
   };
 
   return (
     <AuthContext.Provider
       value={{
-        firebaseUser,
+        firebaseUser: authUser,
         profile,
         privateData,
         authReady,
         profileLoaded,
+        profileLoadError,
+        retryProfileLoad,
         authError,
         clearAuthError,
+        googleOAuthUrl,
+        clearGoogleOAuthUrl,
         needsProfileSetup,
         isAdmin,
         adminRole,
