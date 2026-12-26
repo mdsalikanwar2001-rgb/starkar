@@ -10,10 +10,6 @@ let clientInstance: SupabaseClient | null = null;
 let initPromise: Promise<SupabaseClient> | null = null;
 let configError: string | null = null;
 
-const DEFAULT_PUBLIC_SUPABASE_URL = 'https://cbdrudcovilhinixyzl.supabase.co';
-const DEFAULT_PUBLIC_SUPABASE_PUBLISHABLE_KEY =
-  'sb_publishable_kLFxO6Qt-aDtsgZIDziu0Q_HnI8qYAw';
-
 function isSecretKey(key: string): boolean {
   if (!key) return false;
   if (key.startsWith('sb_secret_')) return true;
@@ -33,17 +29,33 @@ function isSecretKey(key: string): boolean {
 function isValidSupabaseUrl(url: string): boolean {
   if (!url) return false;
   if (/PASTE-KARO-YAHA|your-project|example\.supabase\.co/i.test(url)) return false;
-  return /^https:\/\/[a-z0-9-]+\.supabase\.co\/?$/i.test(url);
+  return /^https:\/\/[a-z0-9-]{20,}\.supabase\.co\/?$/i.test(url);
 }
 
-function readBuildTimeConfig(): { url: string; anonKey: string } {
-  const envUrl = ((import.meta.env?.VITE_SUPABASE_URL as string | undefined) || '').trim();
-  const envKey = ((import.meta.env?.VITE_SUPABASE_ANON_KEY as string | undefined) || '').trim();
-  const validEnv = isValidSupabaseUrl(envUrl) && Boolean(envKey) && !isSecretKey(envKey);
-  if (validEnv) {
-    return { url: envUrl, anonKey: envKey };
+function readBuildTimeConfig(): { url: string; anonKey: string; error: string | null } {
+  const url = ((import.meta.env?.VITE_SUPABASE_URL as string | undefined) || '').trim();
+  const anonKey = ((import.meta.env?.VITE_SUPABASE_ANON_KEY as string | undefined) || '').trim();
+  if (!url && !anonKey) {
+    return { url: '', anonKey: '', error: null };
   }
-  return { url: '', anonKey: '' };
+  if (!isValidSupabaseUrl(url)) {
+    return {
+      url: '',
+      anonKey: '',
+      error:
+        'VITE_SUPABASE_URL is invalid (Supabase project URL must be https://<20-char-project-id>.supabase.co). Copy exact Project URL from Supabase Dashboard → Settings → API.',
+    };
+  }
+  if (!anonKey || isSecretKey(anonKey)) {
+    return {
+      url: '',
+      anonKey: '',
+      error: isSecretKey(anonKey)
+        ? 'Secret Key (sb_secret_...) cannot be used in the Frontend. Use VITE_SUPABASE_ANON_KEY (Publishable Key).'
+        : 'Missing VITE_SUPABASE_ANON_KEY (Publishable Key).',
+    };
+  }
+  return { url, anonKey, error: null };
 }
 
 function buildSupabaseClient(url: string, anonKey: string): SupabaseClient {
@@ -66,6 +78,8 @@ function buildSupabaseClient(url: string, anonKey: string): SupabaseClient {
 const initialCfg = readBuildTimeConfig();
 if (initialCfg.url && initialCfg.anonKey) {
   clientInstance = buildSupabaseClient(initialCfg.url, initialCfg.anonKey);
+} else if (initialCfg.error) {
+  configError = initialCfg.error;
 }
 
 export function getSupabaseConfigError(): string | null {
@@ -78,7 +92,7 @@ export function getSupabaseSync(): SupabaseClient | null {
 
 /**
  * Ensures the Supabase client is initialized (uses Vite build env first, then /api/supabase/config
- * in preview/server environments, then verified public browser publishable config for static hosts).
+ * so server-injected Secrets work immediately in preview without rebuilding).
  */
 export async function ensureSupabase(): Promise<SupabaseClient> {
   if (clientInstance) return clientInstance;
@@ -92,28 +106,25 @@ export async function ensureSupabase(): Promise<SupabaseClient> {
       return clientInstance;
     }
 
-    try {
-      const res = await fetch('/api/supabase/config', { cache: 'no-store' });
-      const data = (await res.json().catch(() => ({}))) as {
-        configured?: boolean;
-        url?: string;
-        anonKey?: string;
-      };
-      const apiUrl = (data.url || '').trim();
-      const apiKey = (data.anonKey || '').trim();
-      if (res.ok && data.configured && isValidSupabaseUrl(apiUrl) && apiKey && !isSecretKey(apiKey)) {
-        clientInstance = buildSupabaseClient(apiUrl, apiKey);
-        configError = null;
-        return clientInstance;
-      }
-    } catch {
-      // Static hosting (e.g., GitHub Pages) has no /api/supabase/config route
+    const res = await fetch('/api/supabase/config', { cache: 'no-store' });
+    const data = (await res.json().catch(() => ({}))) as {
+      configured?: boolean;
+      url?: string;
+      anonKey?: string;
+      error?: string;
+    };
+    const apiUrl = (data.url || '').trim();
+    const apiKey = (data.anonKey || '').trim();
+    if (!res.ok || !data.configured || !isValidSupabaseUrl(apiUrl) || !apiKey || isSecretKey(apiKey)) {
+      const msg =
+        data.error ||
+        buildCfg.error ||
+        'Missing or invalid VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY in Secrets.';
+      configError = msg;
+      throw new Error(msg);
     }
 
-    clientInstance = buildSupabaseClient(
-      DEFAULT_PUBLIC_SUPABASE_URL,
-      DEFAULT_PUBLIC_SUPABASE_PUBLISHABLE_KEY,
-    );
+    clientInstance = buildSupabaseClient(apiUrl, apiKey);
     configError = null;
     return clientInstance;
   })().catch((err) => {

@@ -17,7 +17,7 @@ import {
   type CollectionKey,
 } from './src/db/sync.ts';
 
-dotenv.config({ override: true });
+dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -109,7 +109,8 @@ function isSupabaseSecretKey(key: string): boolean {
 
 function isPlaceholderSupabaseUrl(url: string): boolean {
   if (!url) return true;
-  return /PASTE-KARO-YAHA|your-project|example\.supabase\.co/i.test(url) || !/^https:\/\/[a-z0-9-]+\.supabase\.co\/?$/i.test(url);
+  if (/PASTE-KARO-YAHA|your-project|example\.supabase\.co/i.test(url)) return true;
+  return !/^https:\/\/[a-z0-9-]{20,}\.supabase\.co\/?$/i.test(url);
 }
 
 function getPublicSupabaseConfig(): { url: string; anonKey: string; error?: string } {
