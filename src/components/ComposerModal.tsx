@@ -67,8 +67,8 @@ import { OperationType, db, handleFirestoreError } from '../lib/firebase';
 import {
   uploadBlobPhotoToCloudinary,
   uploadPhotoToCloudinary,
-  uploadVideoToCloudinary,
 } from '../lib/cloudinary';
+import { uploadReelVideoToR2 } from '../lib/r2';
 import { extractHashtags, extractVideoThumbnail, isVideoMedia } from '../lib/media';
 import { invalidateAudioTracksCache } from './ReelMediaPlayer';
 import type { CustomAudioTrack, NavRoute, Reel } from '../lib/types';
@@ -367,7 +367,7 @@ export function ComposerModal({
         setActiveMediaType('video');
         const thumbPromise = extractVideoThumbnail(firstFile);
         const [downloadUrl, rawThumb] = await Promise.all([
-          uploadVideoToCloudinary(
+          uploadReelVideoToR2(
             firstFile,
             (pct) => setUploadProgress(pct),
             (msg) => setUploadStatusText(msg),

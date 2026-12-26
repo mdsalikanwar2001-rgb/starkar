@@ -187,9 +187,9 @@ app.post('/api/cloudinary/signature', requireAuth, (req: AuthRequest, res) => {
   });
 });
 
-// ─── Cloudflare R2 Presigned Upload (Big Files: Reels & Songs) ────────────
+// ─── Cloudflare R2 Presigned Upload (Big Files: Reels, Songs & Long Videos) ──
 const r2PresignSchema = z.object({
-  kind: z.enum(['reels', 'audio']),
+  kind: z.enum(['reels', 'audio', 'videos']),
   fileName: z.string().min(1).max(160),
   contentType: z.enum([
     'video/mp4',
@@ -201,7 +201,7 @@ const r2PresignSchema = z.object({
     'audio/x-wav',
     'audio/ogg',
   ]),
-  fileSize: z.number().int().positive().max(10 * 1024 * 1024),
+  fileSize: z.number().int().positive().max(50 * 1024 * 1024),
 });
 
 app.post('/api/r2/presign', requireAuth, async (req: AuthRequest, res) => {
@@ -225,10 +225,17 @@ app.post('/api/r2/presign', requireAuth, async (req: AuthRequest, res) => {
 
   const parsed = r2PresignSchema.safeParse(req.body);
   if (!parsed.success) {
-    return res.status(400).json({ error: 'Invalid R2 upload request (max 10MB, MP4/WebM/MOV or MP3/M4A/WAV).' });
+    return res.status(400).json({ error: 'Invalid R2 upload request.' });
   }
 
   const { kind, fileName, contentType, fileSize } = parsed.data;
+  const isAudioMime = contentType.startsWith('audio/');
+  if ((kind === 'audio' && !isAudioMime) || (kind !== 'audio' && isAudioMime)) {
+    return res.status(400).json({ error: 'File type does not match upload folder.' });
+  }
+  if ((kind === 'reels' || kind === 'audio') && fileSize > 10 * 1024 * 1024) {
+    return res.status(400).json({ error: 'Reels and Songs must be under 10MB.' });
+  }
   const uid = (req.user?.uid || 'anon').replace(/[^a-zA-Z0-9_-]/g, '');
   const cleanName = path
     .basename(fileName)
