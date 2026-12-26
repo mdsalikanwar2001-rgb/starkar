@@ -55,7 +55,9 @@ import { useAuth } from '../contexts/AuthContext';
 import { ASSETS } from '../lib/assets';
 import {
   STARKAR_AUDIO_CATALOG,
+  isValidRemoteAudioUrl,
   playTrackPreview,
+  resolveCatalogTrack,
   stopAudioPreview,
   type AudioTrackItem,
 } from '../lib/audioCatalog';
@@ -540,10 +542,23 @@ export function ComposerModal({
   };
 
   const handleSelectTrack = (track: AudioTrackItem) => {
+    setError('');
     setSelectedAudio(`${track.title} · ${track.artist}`);
     setSelectedAudioTrackObj(track);
     setPlayingTrackId(track.id);
-    playTrackPreview(track);
+    if (track.audioUrl && !isValidRemoteAudioUrl(track.audioUrl)) {
+      setPlayingTrackId(null);
+      setError('Song URL invalid');
+      flashNotice('Song URL invalid');
+      return;
+    }
+    playTrackPreview(track, {
+      onError: (msg) => {
+        setPlayingTrackId(null);
+        setError(msg);
+        flashNotice(msg);
+      },
+    });
     flashNotice(`Audio selected: ${track.title}`);
   };
 
@@ -617,12 +632,20 @@ export function ComposerModal({
         const activeMedia = mediaUrls[0] || ASSETS.reelNightlife;
         const resolvedCover =
           coverUrl && !isVideoMedia(coverUrl) ? coverUrl : isVideoMedia(activeMedia) ? ASSETS.reelNightlife : activeMedia;
+        const matchedTrack =
+          selectedAudioTrackObj || resolveCatalogTrack(undefined, selectedAudio, customTracks);
+        const directAudioUrl = (matchedTrack?.audioUrl || '').trim();
+        if (directAudioUrl && !isValidRemoteAudioUrl(directAudioUrl)) {
+          setError('Song URL invalid');
+          setSubmitting(false);
+          return;
+        }
         const payload = {
           caption: caption.trim().slice(0, 1000),
           coverUrl: resolvedCover.slice(0, 180000),
           audioTrack: selectedAudio.trim().slice(0, 100),
-          audioUrl: (selectedAudioTrackObj?.audioUrl || '').slice(0, 200000),
-          audioTrackId: (selectedAudioTrackObj?.id || '').slice(0, 128),
+          audioUrl: directAudioUrl.slice(0, 2000),
+          audioTrackId: (matchedTrack?.id || '').slice(0, 128),
           durationSeconds: Math.min(60, Math.max(5, Number(durationSeconds) || 30)),
           location: location.trim().slice(0, 80),
           taggedPeople: taggedPeople.trim().slice(0, 200),
@@ -674,6 +697,14 @@ export function ComposerModal({
               : activeMediaType === 'video'
                 ? 'video'
                 : 'photo';
+        const matchedStoryTrack =
+          selectedAudioTrackObj || resolveCatalogTrack(undefined, selectedAudio, customTracks);
+        const directStoryAudioUrl = (matchedStoryTrack?.audioUrl || '').trim();
+        if (directStoryAudioUrl && !isValidRemoteAudioUrl(directStoryAudioUrl)) {
+          setError('Song URL invalid');
+          setSubmitting(false);
+          return;
+        }
         await addDoc(collection(db, 'stories'), {
           authorId: profile.uid,
           authorUsername: profile.username,
@@ -684,7 +715,7 @@ export function ComposerModal({
           textContent: caption.trim().slice(0, 280),
           mediaUrl: finalStoryType === 'text' ? '' : mediaUrls[0] || '',
           audioTrack: selectedAudio.trim().slice(0, 100),
-          audioUrl: (selectedAudioTrackObj?.audioUrl || '').slice(0, 200000),
+          audioUrl: directStoryAudioUrl.slice(0, 2000),
           durationSeconds: Math.min(40, Math.max(5, Number(durationSeconds) || 15)),
           bgTheme: storyBg,
           pollQuestion: finalStoryType === 'poll' ? pollQuestion.trim().slice(0, 140) : '',

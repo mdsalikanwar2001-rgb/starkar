@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Loader2, Volume2, VolumeX } from 'lucide-react';
+import { AlertCircle, Loader2, Volume2, VolumeX } from 'lucide-react';
 import { collection, getDocs, limit, query } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import {
@@ -107,6 +107,7 @@ export function ReelMediaPlayer({
   const [extraTracks, setExtraTracks] = useState<AudioTrackItem[]>(cachedFirestoreTracks || []);
   const [tracksLoaded, setTracksLoaded] = useState<boolean>(Boolean(cachedFirestoreTracks));
   const [audioFailed, setAudioFailed] = useState(false);
+  const [audioErrorMsg, setAudioErrorMsg] = useState('');
   const [needsTapToUnmute, setNeedsTapToUnmute] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
   const lastTapRef = useRef<number>(0);
@@ -116,9 +117,10 @@ export function ReelMediaPlayer({
 
   const isVideo = useMemo(() => isVideoMedia(mediaUrl, mediaType), [mediaUrl, mediaType]);
 
-  // Reset fallback flag when track props change
+  // Reset fallback flag & error when track props change
   useEffect(() => {
     setAudioFailed(false);
+    setAudioErrorMsg('');
   }, [audioUrl, audioTrack, audioTrackId]);
 
   // Load Firestore audio catalog if needed to resolve tracks without saved audioUrl
@@ -230,12 +232,13 @@ export function ReelMediaPlayer({
     const handleError = () => {
       if (activeOwnerToken !== myToken) return;
       setIsBuffering(false);
+      if (audioUrl && /^https?:\/\//i.test(audioUrl.trim())) {
+        setAudioErrorMsg('Song URL invalid');
+      } else if (/^(blob:|data:)/i.test((audioUrl || '').trim())) {
+        setAudioErrorMsg('Song URL invalid');
+      }
       if (!audioFailed && !resolvedAudioUrl.startsWith('blob:')) {
         setAudioFailed(true);
-        console.warn('Audio source unavailable; switching to synthesized studio track.', {
-          audioTrack,
-          audioTrackId,
-        });
       }
     };
 
@@ -489,10 +492,17 @@ export function ReelMediaPlayer({
         />
       )}
 
-      {isActive && isBuffering && !isPaused && (
+      {isActive && isBuffering && !isPaused && !audioErrorMsg && (
         <div className="absolute top-14 left-3 z-20 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/65 backdrop-blur-sm border border-white/15 text-[11px] text-white/90 pointer-events-none">
           <Loader2 className="w-3 h-3 animate-spin text-[#E7C97A]" />
           Buffering…
+        </div>
+      )}
+
+      {isActive && audioErrorMsg && (
+        <div className="absolute top-14 left-3 z-20 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-red-600/85 backdrop-blur-sm border border-red-300/40 text-[11px] font-medium text-white pointer-events-none">
+          <AlertCircle className="w-3 h-3 shrink-0" />
+          {audioErrorMsg}
         </div>
       )}
 

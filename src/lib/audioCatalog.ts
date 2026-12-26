@@ -124,13 +124,24 @@ export const STARKAR_AUDIO_CATALOG: AudioTrackItem[] = [
 ];
 
 let activeCtx: AudioContext | null = null;
-let previewAudioEl: HTMLAudioElement | null = null;
 let sharedAudioEl: HTMLAudioElement | null = null;
 let preloadAudioEl: HTMLAudioElement | null = null;
 let stopTimer: number | null = null;
+let previewErrorHandler: (() => void) | null = null;
 
 const resolvedPlayableUrlCache = new Map<string, string>();
 const preloadedUrlSet = new Set<string>();
+
+/**
+ * Returns true only for durable remote HTTP(S) audio URLs.
+ * Explicitly rejects ephemeral blob: URLs and Base64 data: URLs.
+ */
+export function isValidRemoteAudioUrl(rawUrl?: string): boolean {
+  const clean = (rawUrl || '').trim();
+  if (!clean) return false;
+  if (/^(blob:|data:)/i.test(clean)) return false;
+  return /^https?:\/\/.+/i.test(clean);
+}
 
 /**
  * Single shared HTMLAudioElement across Reels & Stories so scrolling and re-renders
@@ -215,8 +226,12 @@ export function stopAudioPreview() {
     window.clearTimeout(stopTimer);
     stopTimer = null;
   }
-  if (previewAudioEl) {
-    previewAudioEl.pause();
+  if (sharedAudioEl) {
+    if (previewErrorHandler) {
+      sharedAudioEl.removeEventListener('error', previewErrorHandler);
+      previewErrorHandler = null;
+    }
+    sharedAudioEl.pause();
   }
   if (activeCtx) {
     activeCtx.close().catch(() => {});
@@ -224,28 +239,75 @@ export function stopAudioPreview() {
   }
 }
 
-export function playTrackPreview(track: Pick<AudioTrackItem, 'noteFreq' | 'audioUrl'>) {
+export interface PreviewCallbacks {
+  onError?: (message: string) => void;
+  onPlaying?: () => void;
+}
+
+export function playTrackPreview(
+  track: Pick<AudioTrackItem, 'noteFreq' | 'audioUrl'>,
+  callbacks?: PreviewCallbacks,
+) {
   stopAudioPreview();
-  const playable = resolvePlayableAudioUrl(track.audioUrl);
-  if (playable) {
+  const rawUrl = (track.audioUrl || '').trim();
+
+  // If track explicitly provides an audioUrl, validate and play it on the SINGLE shared Audio element.
+  if (rawUrl) {
+    if (/^data:/i.test(rawUrl) && !rawUrl.startsWith('data:audio')) {
+      callbacks?.onError?.('Song URL invalid');
+      return;
+    }
+    if (/^blob:/i.test(rawUrl)) {
+      // Only allow in-memory blob preview for local file selection before upload; otherwise flag invalid.
+      // Caller checks persistence separately before saving to DB.
+    } else if (!/^https?:\/\/.+/i.test(rawUrl)) {
+      callbacks?.onError?.('Song URL invalid');
+      return;
+    }
+
+    const playable = resolvePlayableAudioUrl(rawUrl);
+    const aud = getSharedAudioElement();
+    if (!aud || !playable) {
+      callbacks?.onError?.('Song URL invalid');
+      return;
+    }
+
+    const handleErr = () => {
+      callbacks?.onError?.('Song URL invalid');
+    };
+    previewErrorHandler = handleErr;
+    aud.addEventListener('error', handleErr, { once: true });
+
     try {
-      if (!previewAudioEl) {
-        previewAudioEl = new Audio();
-        previewAudioEl.preload = 'auto';
+      aud.loop = false;
+      aud.preload = 'auto';
+      if (aud.src !== playable) {
+        aud.src = playable;
+        aud.load();
       }
-      if (previewAudioEl.src !== playable) {
-        previewAudioEl.src = playable;
-      }
-      previewAudioEl.currentTime = 0;
-      previewAudioEl.volume = 0.85;
-      void previewAudioEl.play().catch(() => playTonePreview(track.noteFreq || 220));
-      stopTimer = window.setTimeout(() => stopAudioPreview(), 15000);
+      aud.currentTime = 0;
+      aud.muted = false;
+      aud.volume = 0.9;
+      void aud
+        .play()
+        .then(() => {
+          callbacks?.onPlaying?.();
+        })
+        .catch((err) => {
+          if (err instanceof DOMException && err.name === 'AbortError') return;
+          callbacks?.onError?.('Song URL invalid');
+        });
+      stopTimer = window.setTimeout(() => stopAudioPreview(), 30000);
       return;
     } catch {
-      // fall through to synthesized tone
+      callbacks?.onError?.('Song URL invalid');
+      return;
     }
   }
+
+  // Built-in STARKAR royalty-free catalog synth track (no external audioUrl)
   playTonePreview(track.noteFreq || 220);
+  callbacks?.onPlaying?.();
 }
 
 export function playTonePreview(freq: number) {

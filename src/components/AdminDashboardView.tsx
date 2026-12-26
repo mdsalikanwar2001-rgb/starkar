@@ -5,7 +5,10 @@ import {
   FileText,
   Film,
   Music2,
+  AlertCircle,
   Palette,
+  Pause,
+  Play,
   Plus,
   QrCode,
   RefreshCw,
@@ -43,7 +46,9 @@ import {
 import { useAuth } from '../contexts/AuthContext';
 import { OperationType, db, handleFirestoreError } from '../lib/firebase';
 import { invalidateAudioTracksCache } from './ReelMediaPlayer';
+import { AdminSongPreviewBar } from './AdminSongPreviewBar';
 import { MigrationPanel } from './MigrationPanel';
+import { isValidRemoteAudioUrl, stopAudioPreview } from '../lib/audioCatalog';
 import { uploadPhotoToCloudinary } from '../lib/cloudinary';
 import { uploadSongAudioToR2 } from '../lib/r2';
 import { formatCompactNumber, formatRelativeTime } from '../lib/media';
@@ -378,33 +383,75 @@ export function AdminDashboardView() {
 
   // ─── Audio / Songs Library Controls ─────────────────────────────
   const [audioUploadProgress, setAudioUploadProgress] = useState<number | null>(null);
+  const [localPreviewUrl, setLocalPreviewUrl] = useState('');
+  const [localPreviewName, setLocalPreviewName] = useState('');
+  const [activePreviewId, setActivePreviewId] = useState<string | null>(null);
+  const [audioFormError, setAudioFormError] = useState('');
+
+  useEffect(() => {
+    return () => {
+      if (localPreviewUrl && localPreviewUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(localPreviewUrl);
+      }
+      stopAudioPreview();
+    };
+  }, [localPreviewUrl]);
 
   const handleAudioFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    setAudioFormError('');
+
     if (file.size > 10 * 1024 * 1024) {
-      showNotice('File 10MB se bada hai, please chhota MP3/M4A clip ya URL use karein.');
+      const msg = 'File 10MB se bada hai, please chhota MP3/M4A clip ya URL use karein.';
+      setAudioFormError(msg);
+      showNotice(msg);
       return;
     }
+
+    // Immediate local preview ONLY (never saved to database!)
+    if (localPreviewUrl && localPreviewUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(localPreviewUrl);
+    }
+    const tempPreview = URL.createObjectURL(file);
+    setLocalPreviewUrl(tempPreview);
+    setLocalPreviewName(file.name);
+    setActivePreviewId('__draft__');
+
     try {
       setAudioUploadProgress(0);
       const downloadUrl = await uploadSongAudioToR2(file, (pct) =>
         setAudioUploadProgress(pct),
       );
+      if (!isValidRemoteAudioUrl(downloadUrl)) {
+        throw new Error('Song URL invalid');
+      }
       setNewTrackAudioUrl(downloadUrl);
       setAudioUploadProgress(null);
-      showNotice('Audio uploaded to Cloudflare R2!');
+      showNotice('Audio uploaded! Preview sun kar Publish karein.');
     } catch (error) {
       console.error('Audio upload error:', error);
       setAudioUploadProgress(null);
-      showNotice(error instanceof Error ? error.message : 'Audio upload failed.');
+      const msg = error instanceof Error ? error.message : 'Audio upload failed.';
+      setAudioFormError(msg);
+      showNotice(msg);
     }
   };
 
   const handleAddAudioTrack = async (e: React.FormEvent) => {
     e.preventDefault();
+    setAudioFormError('');
     if (!newTrackTitle.trim() || !newTrackArtist.trim()) return;
+
+    const cleanAudioUrl = newTrackAudioUrl.trim();
+    if (cleanAudioUrl && !isValidRemoteAudioUrl(cleanAudioUrl)) {
+      const msg = 'Song URL invalid — sirf direct HTTPS MP3/M4A/WAV URL save ho sakta hai (Base64 ya Blob URL nahi).';
+      setAudioFormError(msg);
+      showNotice('Song URL invalid');
+      return;
+    }
+
     const id = `song-${Date.now()}`;
     const payload = {
       id,
@@ -416,7 +463,7 @@ export function AdminDashboardView() {
       coverGradient: newTrackGradient,
       bpm: 112,
       noteFreq: 240,
-      ...(newTrackAudioUrl.trim() ? { audioUrl: newTrackAudioUrl.trim().slice(0, 200000) } : {}),
+      ...(cleanAudioUrl ? { audioUrl: cleanAudioUrl.slice(0, 2000) } : {}),
       isActive: true,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -425,6 +472,13 @@ export function AdminDashboardView() {
     invalidateAudioTracksCache();
     setAudioTracks((prev) => [{ ...payload, createdAt: null, updatedAt: null } as CustomAudioTrack, ...prev]);
     await writeAudit('audio.create', 'audio_track', id, `Added song "${payload.title}" by ${payload.artist}`);
+    stopAudioPreview();
+    setActivePreviewId(null);
+    if (localPreviewUrl && localPreviewUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(localPreviewUrl);
+    }
+    setLocalPreviewUrl('');
+    setLocalPreviewName('');
     setNewTrackTitle('');
     setNewTrackArtist('');
     setNewTrackAudioUrl('');
@@ -432,6 +486,10 @@ export function AdminDashboardView() {
   };
 
   const handleDeleteAudioTrack = async (t: CustomAudioTrack) => {
+    if (activePreviewId === t.id) {
+      stopAudioPreview();
+      setActivePreviewId(null);
+    }
     await deleteDoc(doc(db, 'audio_tracks', t.id));
     invalidateAudioTracksCache();
     setAudioTracks((prev) => prev.filter((x) => x.id !== t.id));
@@ -1090,7 +1148,15 @@ export function AdminDashboardView() {
             <select value={newTrackGradient} onChange={(e) => setNewTrackGradient(e.target.value)} className="w-full h-10 px-2 rounded-lg bg-neutral-50 dark:bg-[#18181D] border border-neutral-200 dark:border-neutral-800 text-xs">
               {GRADIENT_PRESETS.map((g) => <option key={g.label} value={g.value}>{g.label} Cover</option>)}
             </select>
-            <input value={newTrackAudioUrl} onChange={(e) => setNewTrackAudioUrl(e.target.value)} placeholder="Optional MP3/Audio URL (https://...)" className="w-full h-10 px-3 rounded-lg bg-neutral-50 dark:bg-[#18181D] border border-neutral-200 dark:border-neutral-800 text-xs" />
+            <input
+              value={newTrackAudioUrl}
+              onChange={(e) => {
+                setNewTrackAudioUrl(e.target.value);
+                setAudioFormError('');
+              }}
+              placeholder="Direct MP3/Audio URL (https://...)"
+              className="w-full h-10 px-3 rounded-lg bg-neutral-50 dark:bg-[#18181D] border border-neutral-200 dark:border-neutral-800 text-xs"
+            />
             <div className="space-y-1.5">
               <label className="inline-flex items-center gap-1.5 text-xs text-[#C9A24B] cursor-pointer hover:underline">
                 <Upload className="w-3.5 h-3.5" /> Or upload song to Cloudflare R2 (MP3, M4A, WAV &lt;10MB)
@@ -1102,6 +1168,30 @@ export function AdminDashboardView() {
                 </div>
               )}
             </div>
+
+            {/* Before-Upload Song Preview Player */}
+            {(newTrackAudioUrl.trim() || localPreviewUrl) && (
+              <div className="space-y-1">
+                <p className="text-[11px] font-medium text-neutral-500">Preview Before Publish</p>
+                <AdminSongPreviewBar
+                  title={newTrackTitle.trim() || localPreviewName || 'Song Preview'}
+                  src={newTrackAudioUrl.trim() || localPreviewUrl}
+                  isActive={activePreviewId === '__draft__'}
+                  onTogglePlay={() =>
+                    setActivePreviewId((cur) => (cur === '__draft__' ? null : '__draft__'))
+                  }
+                  onError={(msg) => setAudioFormError(msg)}
+                />
+              </div>
+            )}
+
+            {audioFormError && (
+              <div className="px-3 py-2 rounded-lg bg-red-500/10 border border-red-500/30 text-[11px] text-red-500 flex items-center gap-1.5">
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                {audioFormError}
+              </div>
+            )}
+
             <label className="flex items-center gap-2 text-xs">
               <input type="checkbox" checked={newTrackTrending} onChange={(e) => setNewTrackTrending(e.target.checked)} className="accent-[#C9A24B]" />
               Show in Trending tab
@@ -1117,22 +1207,73 @@ export function AdminDashboardView() {
                 No custom songs added yet. Songs added here instantly appear in Reels & Stories Audio Picker.
               </div>
             ) : (
-              audioTracks.map((t) => (
-                <div key={t.id} className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111114] p-4 flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className={`w-11 h-11 rounded-lg bg-gradient-to-br ${t.coverGradient} flex items-center justify-center text-white shrink-0`}>
-                      <Music2 className="w-4 h-4" />
+              audioTracks.map((t) => {
+                const isThisPlaying = activePreviewId === t.id;
+                const hasValidUrl = isValidRemoteAudioUrl(t.audioUrl);
+                return (
+                  <div
+                    key={t.id}
+                    className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111114] p-4 space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => setActivePreviewId((cur) => (cur === t.id ? null : t.id))}
+                          aria-label={isThisPlaying ? `Pause ${t.title}` : `Play ${t.title}`}
+                          className={`w-11 h-11 rounded-lg bg-gradient-to-br ${t.coverGradient} flex items-center justify-center text-white shrink-0 hover:opacity-90 transition-opacity`}
+                        >
+                          {isThisPlaying ? (
+                            <Pause className="w-4 h-4 fill-white" />
+                          ) : (
+                            <Play className="w-4 h-4 fill-white ml-0.5" />
+                          )}
+                        </button>
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold truncate">{t.title}</p>
+                          <p className="text-[11px] text-neutral-500 truncate">
+                            {t.artist} · {t.duration} · {t.category}
+                          </p>
+                          {!hasValidUrl && (
+                            <p className="text-[10px] text-red-500 mt-0.5 inline-flex items-center gap-1">
+                              <AlertCircle className="w-3 h-3" />
+                              {t.audioUrl ? 'Song URL invalid' : 'No direct MP3 URL saved'}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setActivePreviewId((cur) => (cur === t.id ? null : t.id))}
+                          className="px-2.5 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-800 text-[11px] font-medium inline-flex items-center gap-1 hover:border-[#C9A24B]"
+                        >
+                          {isThisPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                          {isThisPlaying ? 'Pause' : 'Play'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteAudioTrack(t)}
+                          className="p-2 rounded-lg text-red-500 hover:bg-red-500/10"
+                          title="Delete song"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
                     </div>
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold truncate">{t.title}</p>
-                      <p className="text-[11px] text-neutral-500 truncate">{t.artist} · {t.duration} · {t.category}</p>
-                    </div>
+
+                    {isThisPlaying && hasValidUrl && (
+                      <AdminSongPreviewBar
+                        compact
+                        title={t.title}
+                        src={t.audioUrl || ''}
+                        isActive={isThisPlaying}
+                        onTogglePlay={() => setActivePreviewId(null)}
+                      />
+                    )}
                   </div>
-                  <button onClick={() => handleDeleteAudioTrack(t)} className="p-2 rounded-lg text-red-500 hover:bg-red-500/10" title="Delete song">
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
         </div>
