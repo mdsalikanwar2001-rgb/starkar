@@ -56,7 +56,7 @@ import {
 import { useAuth } from '../contexts/AuthContext';
 import { ASSETS } from '../lib/assets';
 import {
-  STARKAR_AUDIO_CATALOG,
+  isDemoAudioTrack,
   isValidRemoteAudioUrl,
   playTrackPreview,
   resolveCatalogTrack,
@@ -184,11 +184,8 @@ export function ComposerModal({
   const [showAudioSheet, setShowAudioSheet] = useState(false);
   const [audioSearch, setAudioSearch] = useState('');
   const [audioTab, setAudioTab] = useState<'for_you' | 'trending' | 'saved' | 'original'>('for_you');
-  const [selectedAudio, setSelectedAudio] = useState<string>('Obsidian Pulse · STARKAR Sound Lab');
-  const [selectedAudioTrackObj, setSelectedAudioTrackObj] = useState<AudioTrackItem | null>(
-    STARKAR_AUDIO_CATALOG[0],
-  );
-  const [customAudioInput, setCustomAudioInput] = useState('');
+  const [selectedAudio, setSelectedAudio] = useState<string>('');
+  const [selectedAudioTrackObj, setSelectedAudioTrackObj] = useState<AudioTrackItem | null>(null);
   const [playingTrackId, setPlayingTrackId] = useState<string | null>(null);
   const [customTracks, setCustomTracks] = useState<AudioTrackItem[]>([]);
   const [audioError, setAudioError] = useState('');
@@ -272,21 +269,24 @@ export function ComposerModal({
     invalidateAudioTracksCache();
     getDocs(query(collection(db, 'audio_tracks'), where('isActive', '==', true), limit(150)))
       .then((snap) => {
-        const mapped: AudioTrackItem[] = snap.docs.map((d) => {
-          const data = d.data() as Omit<CustomAudioTrack, 'id'>;
-          return {
-            id: d.id,
-            title: data.title,
-            artist: data.artist,
-            duration: data.duration || '1:30',
-            category: data.category || 'for_you',
-            trending: Boolean(data.trending),
-            coverGradient: data.coverGradient || 'from-[#18181D] via-[#5A4519] to-[#C9A24B]',
-            bpm: data.bpm || 110,
-            noteFreq: data.noteFreq || 220,
-            audioUrl: data.audioUrl || undefined,
-          };
-        });
+        const mapped: AudioTrackItem[] = snap.docs
+          .map((d) => {
+            const data = d.data() as Omit<CustomAudioTrack, 'id'>;
+            return {
+              id: d.id,
+              title: data.title,
+              artist: data.artist,
+              duration: data.duration || '1:30',
+              category: data.category || 'for_you',
+              trending: Boolean(data.trending),
+              coverGradient: data.coverGradient || 'from-[#18181D] via-[#5A4519] to-[#C9A24B]',
+              bpm: data.bpm || 110,
+              noteFreq: data.noteFreq || 220,
+              audioUrl: data.audioUrl || undefined,
+            };
+          })
+          // Strictly hide demo/default songs and any song without a real uploaded HTTPS audioUrl
+          .filter((t) => !isDemoAudioTrack(t) && isValidRemoteAudioUrl(t.audioUrl));
         setCustomTracks(mapped);
       })
       .catch(() => {});
@@ -304,8 +304,7 @@ export function ComposerModal({
 
   const filteredTracks = useMemo(() => {
     const q = audioSearch.trim().toLowerCase();
-    const combined = [...customTracks, ...STARKAR_AUDIO_CATALOG];
-    return combined.filter((track) => {
+    return customTracks.filter((track) => {
       if (audioTab === 'saved' && !savedAudioIds.has(track.id)) return false;
       if (audioTab === 'trending' && !track.trending) return false;
       if (audioTab === 'original' && track.category !== 'original') return false;
@@ -506,9 +505,11 @@ export function ComposerModal({
     setCoverUrl(draft.coverUrl || draft.mediaUrl);
     setCaption(draft.caption || '');
     setDurationSeconds(draft.durationSeconds || 30);
-    setSelectedAudio(draft.audioTrack || 'Obsidian Pulse · STARKAR Sound Lab');
+    const validDraftAudio =
+      draft.audioUrl && isValidRemoteAudioUrl(draft.audioUrl) ? draft.audioUrl : '';
+    setSelectedAudio(validDraftAudio ? draft.audioTrack || '' : '');
     setSelectedAudioTrackObj(
-      draft.audioTrackId || draft.audioUrl
+      validDraftAudio
         ? {
             id: draft.audioTrackId || 'custom',
             title: (draft.audioTrack || 'Custom Audio').split(' · ')[0],
@@ -518,9 +519,9 @@ export function ComposerModal({
             coverGradient: 'from-[#18181D] via-[#5A4519] to-[#C9A24B]',
             bpm: 110,
             noteFreq: 220,
-            audioUrl: draft.audioUrl,
+            audioUrl: validDraftAudio,
           }
-        : STARKAR_AUDIO_CATALOG[0],
+        : null,
     );
     setLocation(draft.location || '');
     setTaggedPeople(draft.taggedPeople || '');
@@ -555,28 +556,22 @@ export function ComposerModal({
       setPlayingTrackId(null);
       return;
     }
-    setSelectedAudio(`${track.title} · ${track.artist}`);
-    setSelectedAudioTrackObj(track);
-    if (track.audioUrl && !isValidRemoteAudioUrl(track.audioUrl)) {
+    if (!isValidRemoteAudioUrl(track.audioUrl)) {
       stopAudioPreview();
       setPlayingTrackId(null);
-      setAudioError('Song URL invalid — this track cannot be played.');
-      setError('Song URL invalid');
+      setAudioError('No Audio File');
       return;
     }
+    setSelectedAudio(`${track.title} · ${track.artist}`);
+    setSelectedAudioTrackObj(track);
     setPlayingTrackId(track.id);
     playTrackPreview(track, {
       onError: (msg) => {
         setPlayingTrackId(null);
         setAudioError(msg);
-        setError(msg);
       },
     });
-    if (!track.audioUrl && !STARKAR_AUDIO_CATALOG.some((c) => c.id === track.id)) {
-      setAudioError('This song was published without an MP3 URL (playing fallback preview tone).');
-    } else {
-      flashNotice(`Audio selected: ${track.title}`);
-    }
+    flashNotice(`Audio selected: ${track.title}`);
   };
 
   const handleGenerateAiCaption = async () => {
@@ -1542,7 +1537,9 @@ export function ComposerModal({
                       <Music2 className="w-5 h-5 text-[#C9A24B] shrink-0" />
                       <div className="min-w-0">
                         <p className="text-sm font-medium">Audio</p>
-                        <p className="text-xs text-neutral-500 truncate">{selectedAudio}</p>
+                        <p className="text-xs text-neutral-500 truncate">
+                          {selectedAudio || 'No Audio File — Tap to choose'}
+                        </p>
                       </div>
                     </button>
                     {selectedAudioTrackObj && (
@@ -1875,15 +1872,13 @@ export function ComposerModal({
                   <p className="py-12 text-center text-xs text-neutral-400">
                     {audioTab === 'saved'
                       ? 'No saved audio tracks yet. Tap the bookmark icon on any track.'
-                      : 'No matching audio tracks.'}
+                      : 'No Audio File — Admin panel se MP3 song upload karein.'}
                   </p>
                 ) : (
                   filteredTracks.map((track) => {
                     const isSaved = savedAudioIds.has(track.id);
-                    const isSelected = selectedAudio.startsWith(track.title);
+                    const isSelected = Boolean(selectedAudio) && selectedAudio.startsWith(track.title);
                     const isPlaying = playingTrackId === track.id;
-                    const isBuiltIn = STARKAR_AUDIO_CATALOG.some((c) => c.id === track.id);
-                    const hasValidUrl = isValidRemoteAudioUrl(track.audioUrl);
                     return (
                       <div key={track.id} className="py-3 flex items-center gap-3">
                         <button
@@ -1913,12 +1908,6 @@ export function ComposerModal({
                               </span>
                               {isPlaying && <span className="text-[#E7C97A] ml-1">Playing</span>}
                             </p>
-                            {!isBuiltIn && !hasValidUrl && (
-                              <p className="text-[10px] text-amber-400 mt-0.5 inline-flex items-center gap-1">
-                                <AlertCircle className="w-3 h-3 shrink-0" />
-                                No MP3 URL saved — preview tone only
-                              </p>
-                            )}
                           </div>
                         </button>
                         <button
@@ -1935,34 +1924,6 @@ export function ComposerModal({
                     );
                   })
                 )}
-
-                {/* Custom original audio credit */}
-                <div className="py-4 space-y-2">
-                  <p className="text-[11px] text-neutral-400">
-                    Or enter your own original audio title (STARKAR royalty-free catalog shown above):
-                  </p>
-                  <div className="flex gap-2">
-                    <input
-                      value={customAudioInput}
-                      onChange={(e) => setCustomAudioInput(e.target.value)}
-                      placeholder="e.g. Original audio — My Voiceover"
-                      className="flex-1 px-3 py-2 rounded-lg bg-[#2A2C32] text-xs text-white focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!customAudioInput.trim()) return;
-                        setSelectedAudio(customAudioInput.trim());
-                        setSelectedAudioTrackObj(null);
-                        setCustomAudioInput('');
-                        setShowAudioSheet(false);
-                      }}
-                      className="px-3.5 py-2 rounded-lg bg-[#C9A24B] text-[#09090B] text-xs font-semibold"
-                    >
-                      Use
-                    </button>
-                  </div>
-                </div>
               </div>
             </div>
           </div>
@@ -2028,10 +1989,10 @@ export function ComposerModal({
               </div>
               <div className="grid grid-cols-2 gap-3">
                 {[
-                  { title: 'Obsidian Lookbook', url: ASSETS.editorialFashion, audio: 'Royal Runway Theme · Dev Orchestral', caption: 'Quiet luxury, timeless silhouette. #STARKAR #Style' },
-                  { title: 'Nightlife Cinema', url: ASSETS.reelNightlife, audio: 'Obsidian Pulse · STARKAR Sound Lab', caption: 'After-hours energy in the city. #Nocturne #Reels' },
-                  { title: 'Architectural Calm', url: ASSETS.editorialArch, audio: 'Marble Echo (Ambient) · Original audio · STARKAR', caption: 'Form, shadow, and stillness. #Design #Minimal' },
-                  { title: 'Golden Hour Diary', url: ASSETS.welcomeHero, audio: 'Golden Hour Drive · Kaya Acoustic', caption: 'Chasing warm light before dusk. #GoldenHour #India' },
+                  { title: 'Obsidian Lookbook', url: ASSETS.editorialFashion, audio: '', caption: 'Quiet luxury, timeless silhouette. #STARKAR #Style' },
+                  { title: 'Nightlife Cinema', url: ASSETS.reelNightlife, audio: '', caption: 'After-hours energy in the city. #Nocturne #Reels' },
+                  { title: 'Architectural Calm', url: ASSETS.editorialArch, audio: '', caption: 'Form, shadow, and stillness. #Design #Minimal' },
+                  { title: 'Golden Hour Diary', url: ASSETS.welcomeHero, audio: '', caption: 'Chasing warm light before dusk. #GoldenHour #India' },
                 ].map((tpl) => (
                   <button
                     key={tpl.title}
@@ -2040,7 +2001,8 @@ export function ComposerModal({
                       setMode('reel');
                       setMediaUrls([tpl.url]);
                       setCoverUrl(tpl.url);
-                      setSelectedAudio(tpl.audio);
+                      setSelectedAudio('');
+                      setSelectedAudioTrackObj(null);
                       setCaption(tpl.caption);
                       setShowTemplatesSheet(false);
                       setStep('details');

@@ -48,7 +48,7 @@ import { OperationType, db, handleFirestoreError } from '../lib/firebase';
 import { invalidateAudioTracksCache } from './ReelMediaPlayer';
 import { AdminSongPreviewBar } from './AdminSongPreviewBar';
 import { MigrationPanel } from './MigrationPanel';
-import { isValidRemoteAudioUrl, stopAudioPreview } from '../lib/audioCatalog';
+import { isDemoAudioTrack, isValidRemoteAudioUrl, stopAudioPreview } from '../lib/audioCatalog';
 import { uploadPhotoToCloudinary } from '../lib/cloudinary';
 import { uploadSongAudioToR2 } from '../lib/r2';
 import { formatCompactNumber, formatRelativeTime } from '../lib/media';
@@ -446,10 +446,37 @@ export function AdminDashboardView() {
       setAudioUploading(false);
       setAudioFileUploadFailed(true);
       setNewTrackAudioUrl('');
-      const msg = error instanceof Error ? error.message : 'Audio upload failed.';
-      setAudioFormError(msg);
-      showNotice('Song upload failed.');
+      setAudioFormError('Upload Failed, Try Again');
+      showNotice('Upload Failed, Try Again');
     }
+  };
+
+  const handlePurgeInvalidSongs = async () => {
+    const targets = audioTracks.filter(
+      (t) => isDemoAudioTrack(t) || !isValidRemoteAudioUrl(t.audioUrl),
+    );
+    if (targets.length === 0) {
+      showNotice('Koi demo ya empty-URL song nahi mila.');
+      return;
+    }
+    let removed = 0;
+    for (const t of targets) {
+      try {
+        await deleteDoc(doc(db, 'audio_tracks', t.id));
+        removed += 1;
+      } catch (err) {
+        console.error('Failed to delete invalid track:', t.id, err);
+      }
+    }
+    invalidateAudioTracksCache();
+    const removedIds = new Set(targets.map((t) => t.id));
+    setAudioTracks((prev) => prev.filter((x) => !removedIds.has(x.id)));
+    if (activePreviewId && removedIds.has(activePreviewId)) {
+      stopAudioPreview();
+      setActivePreviewId(null);
+    }
+    await writeAudit('audio.cleanup', 'audio_track', 'bulk', `Deleted ${removed} demo/empty-URL songs`);
+    showNotice(`${removed} demo / bina-URL songs permanently delete ho gaye!`);
   };
 
   const handleReuploadExistingSong = async (
@@ -467,7 +494,7 @@ export function AdminDashboardView() {
       setReuploadingSongId(t.id);
       const downloadUrl = await uploadSongAudioToR2(file);
       if (!isValidRemoteAudioUrl(downloadUrl)) {
-        throw new Error('Song URL invalid');
+        throw new Error('Upload Failed, Try Again');
       }
       await updateDoc(doc(db, 'audio_tracks', t.id), {
         audioUrl: downloadUrl.slice(0, 2000),
@@ -481,7 +508,8 @@ export function AdminDashboardView() {
       setActivePreviewId(t.id);
       showNotice(`Audio updated for "${t.title}"! Tap Play to verify.`);
     } catch (err) {
-      showNotice(err instanceof Error ? err.message : 'Audio upload failed.');
+      console.error('Song re-upload error:', err);
+      showNotice('Upload Failed, Try Again');
     } finally {
       setReuploadingSongId(null);
     }
@@ -499,7 +527,7 @@ export function AdminDashboardView() {
     const cleanAudioUrl = newTrackAudioUrl.trim();
     if (!cleanAudioUrl || !isValidRemoteAudioUrl(cleanAudioUrl)) {
       const msg = audioFileUploadFailed
-        ? 'Audio file upload fail ho gaya tha. Please storage setup check karke dobara file upload karein.'
+        ? 'Upload Failed, Try Again'
         : 'Pehle audio file select karke upload karein (MP3, M4A, WAV).';
       setAudioFormError(msg);
       showNotice(msg);
@@ -1289,6 +1317,21 @@ export function AdminDashboardView() {
           </form>
 
           <div className="space-y-3">
+            {audioTracks.some((t) => isDemoAudioTrack(t) || !isValidRemoteAudioUrl(t.audioUrl)) && (
+              <div className="rounded-xl border border-red-500/35 bg-red-500/10 p-3.5 flex flex-wrap items-center justify-between gap-3">
+                <p className="text-xs text-red-600 dark:text-red-300 font-medium">
+                  {audioTracks.filter((t) => isDemoAudioTrack(t) || !isValidRemoteAudioUrl(t.audioUrl)).length} demo / empty-URL song(s) database me mile.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void handlePurgeInvalidSongs()}
+                  className="px-3.5 py-1.5 rounded-lg bg-red-600 text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-red-700"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Delete Demo / Empty Songs
+                </button>
+              </div>
+            )}
             {audioTracks.length === 0 ? (
               <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111114] p-8 text-center text-xs text-neutral-500">
                 No custom songs added yet. Songs added here instantly appear in Reels & Stories Audio Picker.

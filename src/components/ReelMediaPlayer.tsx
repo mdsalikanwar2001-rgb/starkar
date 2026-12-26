@@ -3,9 +3,9 @@ import { AlertCircle, Loader2, Volume2, VolumeX } from 'lucide-react';
 import { collection, getDocs, limit, query } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import {
-  createDeterministicTrackForLabel,
-  createSynthTrackBlobUrl,
   getSharedAudioElement,
+  isDemoAudioTrack,
+  isValidRemoteAudioUrl,
   preloadAudioUrl,
   resolveCatalogTrack,
   resolvePlayableAudioUrl,
@@ -35,21 +35,23 @@ export function loadActiveAudioTracks(forceRefresh = false): Promise<AudioTrackI
   if (!tracksPromise || forceRefresh) {
     tracksPromise = getDocs(query(collection(db, 'audio_tracks'), limit(150)))
       .then((snap) => {
-        const list: AudioTrackItem[] = snap.docs.map((d) => {
-          const data = d.data() as Omit<CustomAudioTrack, 'id'>;
-          return {
-            id: d.id,
-            title: data.title,
-            artist: data.artist,
-            duration: data.duration || '1:30',
-            category: data.category || 'for_you',
-            trending: Boolean(data.trending),
-            coverGradient: data.coverGradient || 'from-[#18181D] via-[#5A4519] to-[#C9A24B]',
-            bpm: data.bpm || 110,
-            noteFreq: data.noteFreq || 220,
-            audioUrl: data.audioUrl || undefined,
-          };
-        });
+        const list: AudioTrackItem[] = snap.docs
+          .map((d) => {
+            const data = d.data() as Omit<CustomAudioTrack, 'id'>;
+            return {
+              id: d.id,
+              title: data.title,
+              artist: data.artist,
+              duration: data.duration || '1:30',
+              category: data.category || 'for_you',
+              trending: Boolean(data.trending),
+              coverGradient: data.coverGradient || 'from-[#18181D] via-[#5A4519] to-[#C9A24B]',
+              bpm: data.bpm || 110,
+              noteFreq: data.noteFreq || 220,
+              audioUrl: data.audioUrl || undefined,
+            };
+          })
+          .filter((t) => !isDemoAudioTrack(t) && isValidRemoteAudioUrl(t.audioUrl));
         cachedFirestoreTracks = list;
         cachedAtMs = Date.now();
         return list;
@@ -140,26 +142,32 @@ export function ReelMediaPlayer({
     };
   }, [audioUrl, audioTrack, audioTrackId]);
 
-  // Resolve effective song Audio URL (wait for catalog load, convert legacy data: to Blob once, cache Storage URLs)
+  // Resolve ONLY a real uploaded HTTPS audioUrl — never fall back to any default/synth audio
   const resolvedAudioUrl = useMemo(() => {
-    let raw = '';
-    if (!audioFailed && audioUrl && audioUrl.trim()) {
-      raw = audioUrl.trim();
-    } else if (audioTrack || audioTrackId) {
-      if (!tracksLoaded && !audioFailed) return '';
+    if (audioFailed) return '';
+    const direct = (audioUrl || '').trim();
+    if (direct) {
+      return isValidRemoteAudioUrl(direct) ? resolvePlayableAudioUrl(direct) : '';
+    }
+    if (audioTrack || audioTrackId) {
+      if (!tracksLoaded) return '';
       const matched = resolveCatalogTrack(audioTrackId, audioTrack, extraTracks);
-      if (matched) {
-        if (!audioFailed && matched.audioUrl && matched.audioUrl.trim()) {
-          raw = matched.audioUrl.trim();
-        } else {
-          raw = createSynthTrackBlobUrl(matched.noteFreq, matched.bpm);
-        }
-      } else {
-        raw = createDeterministicTrackForLabel(audioTrack || audioTrackId || 'STARKAR');
+      if (matched && isValidRemoteAudioUrl(matched.audioUrl)) {
+        return resolvePlayableAudioUrl(matched.audioUrl);
       }
     }
-    return raw ? resolvePlayableAudioUrl(raw) : '';
+    return '';
   }, [audioUrl, audioTrack, audioTrackId, extraTracks, tracksLoaded, audioFailed]);
+
+  // Flag missing audio explicitly when a song is attached without a valid uploaded MP3 URL
+  const missingAudioFile = useMemo(() => {
+    const hasSongRef = Boolean((audioUrl && audioUrl.trim()) || audioTrack || audioTrackId);
+    if (!hasSongRef) return false;
+    if (audioFailed) return true;
+    if (audioUrl && audioUrl.trim() && !isValidRemoteAudioUrl(audioUrl)) return true;
+    if (!audioUrl && tracksLoaded && !resolvedAudioUrl) return true;
+    return false;
+  }, [audioUrl, audioTrack, audioTrackId, audioFailed, tracksLoaded, resolvedAudioUrl]);
 
   // Preload audio cleanly when this item is nearby in the feed even before it becomes active
   useEffect(() => {
@@ -232,14 +240,8 @@ export function ReelMediaPlayer({
     const handleError = () => {
       if (activeOwnerToken !== myToken) return;
       setIsBuffering(false);
-      if (audioUrl && /^https?:\/\//i.test(audioUrl.trim())) {
-        setAudioErrorMsg('Song URL invalid');
-      } else if (/^(blob:|data:)/i.test((audioUrl || '').trim())) {
-        setAudioErrorMsg('Song URL invalid');
-      }
-      if (!audioFailed && !resolvedAudioUrl.startsWith('blob:')) {
-        setAudioFailed(true);
-      }
+      setAudioFailed(true);
+      setAudioErrorMsg('No Audio File');
     };
 
     aud.addEventListener('waiting', handleWaiting);
@@ -293,7 +295,7 @@ export function ReelMediaPlayer({
       aud.playbackRate = playbackRate;
       aud.volume = 1.0;
       aud.muted = effectiveMuted;
-    } else if (aud && !resolvedAudioUrl && !audioTrack && !audioTrackId) {
+    } else if (aud) {
       aud.pause();
     }
 
@@ -334,8 +336,9 @@ export function ReelMediaPlayer({
             blocked = true;
           } else if (err instanceof DOMException && err.name === 'AbortError') {
             // Normal interruption when scrolling/switching reels quickly
-          } else if (!audioFailed && !resolvedAudioUrl.startsWith('blob:')) {
+          } else {
             setAudioFailed(true);
+            setAudioErrorMsg('No Audio File');
           }
         }
       }
@@ -488,17 +491,17 @@ export function ReelMediaPlayer({
         />
       )}
 
-      {isActive && isBuffering && !isPaused && !audioErrorMsg && (
+      {isActive && isBuffering && !isPaused && !audioErrorMsg && !missingAudioFile && (
         <div className="absolute top-14 left-3 z-20 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/65 backdrop-blur-sm border border-white/15 text-[11px] text-white/90 pointer-events-none">
           <Loader2 className="w-3 h-3 animate-spin text-[#E7C97A]" />
           Buffering…
         </div>
       )}
 
-      {isActive && audioErrorMsg && (
+      {isActive && (audioErrorMsg || missingAudioFile) && (
         <div className="absolute top-14 left-3 z-20 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-red-600/85 backdrop-blur-sm border border-red-300/40 text-[11px] font-medium text-white pointer-events-none">
           <AlertCircle className="w-3 h-3 shrink-0" />
-          {audioErrorMsg}
+          {audioErrorMsg || 'No Audio File'}
         </div>
       )}
 

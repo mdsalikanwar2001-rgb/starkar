@@ -90,11 +90,8 @@ async function uploadBlobToFirebaseStorageFallback(
       if (settled) return;
       settled = true;
       task.cancel();
-      reject(
-        new Error(
-          'Upload failed. Please add Cloudflare R2 keys in Settings > Secrets or enable Firebase Storage.',
-        ),
-      );
+      console.error('Firebase Storage upload timed out for', kind, safeName);
+      reject(new Error('Upload Failed, Try Again'));
     }, 20000);
 
     task.on(
@@ -104,15 +101,12 @@ async function uploadBlobToFirebaseStorageFallback(
           onProgress(Math.min(99, Math.round((snap.bytesTransferred / snap.totalBytes) * 100)));
         }
       },
-      () => {
+      (err) => {
         if (settled) return;
         settled = true;
         window.clearTimeout(timeout);
-        reject(
-          new Error(
-            'Upload failed. Please add Cloudflare R2 keys in Settings > Secrets or enable Firebase Storage.',
-          ),
-        );
+        console.error('Firebase Storage upload failed:', err);
+        reject(new Error('Upload Failed, Try Again'));
       },
       () => {
         if (settled) return;
@@ -122,20 +116,17 @@ async function uploadBlobToFirebaseStorageFallback(
             if (settled) return;
             settled = true;
             if (!/^https:\/\//i.test(url)) {
-              reject(new Error('Invalid uploaded media URL.'));
+              reject(new Error('Upload Failed, Try Again'));
               return;
             }
             onProgress?.(100);
             resolve(url);
           })
-          .catch(() => {
+          .catch((err) => {
             if (settled) return;
             settled = true;
-            reject(
-              new Error(
-                'Upload failed. Please add Cloudflare R2 keys in Settings > Secrets or enable Firebase Storage.',
-              ),
-            );
+            console.error('Firebase Storage getDownloadURL failed:', err);
+            reject(new Error('Upload Failed, Try Again'));
           });
       },
     );
