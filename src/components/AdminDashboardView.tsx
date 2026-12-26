@@ -44,7 +44,8 @@ import { useAuth } from '../contexts/AuthContext';
 import { OperationType, db, handleFirestoreError } from '../lib/firebase';
 import { invalidateAudioTracksCache } from './ReelMediaPlayer';
 import { MigrationPanel } from './MigrationPanel';
-import { uploadAudioToCloudinary, uploadPhotoToCloudinary } from '../lib/cloudinary';
+import { uploadPhotoToCloudinary } from '../lib/cloudinary';
+import { uploadSongAudioToR2 } from '../lib/r2';
 import { formatCompactNumber, formatRelativeTime } from '../lib/media';
 import type {
   AppSettings,
@@ -388,12 +389,12 @@ export function AdminDashboardView() {
     }
     try {
       setAudioUploadProgress(0);
-      const downloadUrl = await uploadAudioToCloudinary(file, (pct) =>
+      const downloadUrl = await uploadSongAudioToR2(file, (pct) =>
         setAudioUploadProgress(pct),
       );
       setNewTrackAudioUrl(downloadUrl);
       setAudioUploadProgress(null);
-      showNotice('Audio uploaded to Cloudinary!');
+      showNotice('Audio uploaded to Cloudflare R2!');
     } catch (error) {
       console.error('Audio upload error:', error);
       setAudioUploadProgress(null);
@@ -1092,7 +1093,7 @@ export function AdminDashboardView() {
             <input value={newTrackAudioUrl} onChange={(e) => setNewTrackAudioUrl(e.target.value)} placeholder="Optional MP3/Audio URL (https://...)" className="w-full h-10 px-3 rounded-lg bg-neutral-50 dark:bg-[#18181D] border border-neutral-200 dark:border-neutral-800 text-xs" />
             <div className="space-y-1.5">
               <label className="inline-flex items-center gap-1.5 text-xs text-[#C9A24B] cursor-pointer hover:underline">
-                <Upload className="w-3.5 h-3.5" /> Or upload audio to Cloudinary (MP3, M4A, WAV &lt;10MB)
+                <Upload className="w-3.5 h-3.5" /> Or upload song to Cloudflare R2 (MP3, M4A, WAV &lt;10MB)
                 <input type="file" accept="audio/mp3,audio/m4a,audio/wav,audio/*" onChange={handleAudioFileUpload} className="hidden" />
               </label>
               {audioUploadProgress !== null && (

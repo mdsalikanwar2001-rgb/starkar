@@ -1,6 +1,8 @@
 import express from 'express';
 import crypto from 'crypto';
 import dotenv from 'dotenv';
+import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
@@ -102,6 +104,13 @@ app.get('/api/health', (_req, res) => {
           process.env.CLOUDINARY_API_KEY &&
           process.env.CLOUDINARY_API_SECRET,
       ),
+      cloudflareR2: Boolean(
+        process.env.R2_ACCOUNT_ID &&
+          process.env.R2_ACCESS_KEY_ID &&
+          process.env.R2_SECRET_ACCESS_KEY &&
+          process.env.R2_BUCKET_NAME &&
+          process.env.R2_PUBLIC_BASE_URL,
+      ),
       stripePayments: Boolean(process.env.STRIPE_SECRET_KEY),
       razorpayPayments: Boolean(process.env.RAZORPAY_KEY_SECRET),
     },
@@ -172,6 +181,85 @@ app.post('/api/cloudinary/signature', requireAuth, (req: AuthRequest, res) => {
     resourceType,
     transformation: paramsToSign.transformation || null,
   });
+});
+
+// ─── Cloudflare R2 Presigned Upload (Big Files: Reels & Songs) ────────────
+const r2PresignSchema = z.object({
+  kind: z.enum(['reels', 'audio']),
+  fileName: z.string().min(1).max(160),
+  contentType: z.enum([
+    'video/mp4',
+    'video/webm',
+    'video/quicktime',
+    'audio/mpeg',
+    'audio/mp4',
+    'audio/wav',
+    'audio/x-wav',
+    'audio/ogg',
+  ]),
+  fileSize: z.number().int().positive().max(10 * 1024 * 1024),
+});
+
+app.post('/api/r2/presign', requireAuth, async (req: AuthRequest, res) => {
+  const accountId = (process.env.R2_ACCOUNT_ID || '').trim();
+  const accessKeyId = (process.env.R2_ACCESS_KEY_ID || '').trim();
+  const secretAccessKey = (process.env.R2_SECRET_ACCESS_KEY || '').trim();
+  const bucketName = (process.env.R2_BUCKET_NAME || '').trim();
+  const publicBaseUrl = (process.env.R2_PUBLIC_BASE_URL || '').trim().replace(/\/+$/, '');
+
+  if (!accountId || !accessKeyId || !secretAccessKey || !bucketName || !publicBaseUrl) {
+    return res.status(503).json({
+      configured: false,
+      error:
+        'Cloudflare R2 is not configured yet. Please add R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME, and R2_PUBLIC_BASE_URL in Settings > Secrets.',
+    });
+  }
+
+  if (!/^https:\/\//i.test(publicBaseUrl)) {
+    return res.status(500).json({ error: 'R2_PUBLIC_BASE_URL must start with https://.' });
+  }
+
+  const parsed = r2PresignSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Invalid R2 upload request (max 10MB, MP4/WebM/MOV or MP3/M4A/WAV).' });
+  }
+
+  const { kind, fileName, contentType, fileSize } = parsed.data;
+  const uid = (req.user?.uid || 'anon').replace(/[^a-zA-Z0-9_-]/g, '');
+  const cleanName = path
+    .basename(fileName)
+    .replace(/[^a-zA-Z0-9._-]/g, '_')
+    .slice(0, 100);
+  const key = `${kind}/${uid}/${Date.now()}_${cleanName}`;
+
+  try {
+    const r2Client = new S3Client({
+      region: 'auto',
+      endpoint: `https://${accountId}.r2.cloudflarestorage.com`,
+      credentials: { accessKeyId, secretAccessKey },
+    });
+
+    const command = new PutObjectCommand({
+      Bucket: bucketName,
+      Key: key,
+      ContentType: contentType,
+      ContentLength: fileSize,
+    });
+
+    const uploadUrl = await getSignedUrl(r2Client, command, { expiresIn: 300 });
+    const publicUrl = `${publicBaseUrl}/${key}`;
+
+    return res.json({
+      configured: true,
+      uploadUrl,
+      publicUrl,
+      key,
+      contentType,
+    });
+  } catch (err) {
+    console.error('R2 presign failed:', err instanceof Error ? err.message : err);
+    return res.status(500).json({ error: 'Unable to prepare Cloudflare R2 upload.' });
+  }
 });
 
 // ─── AI Caption Suggestions ───────────────────────────────────────────────
