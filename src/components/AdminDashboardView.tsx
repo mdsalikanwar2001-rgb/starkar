@@ -41,11 +41,11 @@ import {
   YAxis,
 } from 'recharts';
 import { useAuth } from '../contexts/AuthContext';
-import { OperationType, db, handleFirestoreError, storage } from '../lib/firebase';
+import { OperationType, db, handleFirestoreError } from '../lib/firebase';
 import { invalidateAudioTracksCache } from './ReelMediaPlayer';
 import { MigrationPanel } from './MigrationPanel';
-import { ref, uploadBytesResumable, getDownloadURL } from 'firebase/storage';
-import { compressImageFile, formatCompactNumber, formatRelativeTime } from '../lib/media';
+import { uploadAudioToCloudinary, uploadPhotoToCloudinary } from '../lib/cloudinary';
+import { formatCompactNumber, formatRelativeTime } from '../lib/media';
 import type {
   AppSettings,
   AuditLogItem,
@@ -378,40 +378,27 @@ export function AdminDashboardView() {
   // ─── Audio / Songs Library Controls ─────────────────────────────
   const [audioUploadProgress, setAudioUploadProgress] = useState<number | null>(null);
 
-  const handleAudioFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleAudioFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    if (file.size > 2 * 1024 * 1024) {
-      showNotice('File 2MB se bada hai, please 30 sec ka clip ya MP3 URL use karein.');
+    if (file.size > 10 * 1024 * 1024) {
+      showNotice('File 10MB se bada hai, please chhota MP3/M4A clip ya URL use karein.');
       return;
     }
-    setAudioUploadProgress(0);
-    const fileRef = ref(storage, `audio_tracks/${Date.now()}_${file.name}`);
-    const uploadTask = uploadBytesResumable(fileRef, file);
-
-    uploadTask.on(
-      'state_changed',
-      (snapshot) => {
-        const progress = (snapshot.bytesTransferred / snapshot.totalBytes) * 100;
-        setAudioUploadProgress(Math.round(progress));
-      },
-      (error) => {
-        console.error('Audio upload error:', error);
-        setAudioUploadProgress(null);
-        showNotice('Audio upload failed. Please try again.');
-      },
-      async () => {
-        try {
-          const downloadUrl = await getDownloadURL(uploadTask.snapshot.ref);
-          setNewTrackAudioUrl(downloadUrl);
-          setAudioUploadProgress(null);
-          showNotice('Audio uploaded successfully!');
-        } catch {
-          setAudioUploadProgress(null);
-          showNotice('Could not get audio download URL.');
-        }
-      }
-    );
+    try {
+      setAudioUploadProgress(0);
+      const downloadUrl = await uploadAudioToCloudinary(file, (pct) =>
+        setAudioUploadProgress(pct),
+      );
+      setNewTrackAudioUrl(downloadUrl);
+      setAudioUploadProgress(null);
+      showNotice('Audio uploaded to Cloudinary!');
+    } catch (error) {
+      console.error('Audio upload error:', error);
+      setAudioUploadProgress(null);
+      showNotice(error instanceof Error ? error.message : 'Audio upload failed.');
+    }
   };
 
   const handleAddAudioTrack = async (e: React.FormEvent) => {
@@ -548,14 +535,14 @@ export function AdminDashboardView() {
 
   const handleUploadQr = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     try {
-      let compressed = await compressImageFile(file, 640, 0.8);
-      if (compressed.length > 175000) compressed = await compressImageFile(file, 480, 0.65);
-      setSettings((prev) => ({ ...prev, upiQrUrl: compressed }));
-      showNotice('QR image loaded — tap Save Settings to apply.');
-    } catch {
-      showNotice('Unable to load QR image.');
+      const url = await uploadPhotoToCloudinary(file, 'starkar/qr');
+      setSettings((prev) => ({ ...prev, upiQrUrl: url }));
+      showNotice('QR uploaded to Cloudinary — tap Save Settings to apply.');
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : 'Unable to upload QR image.');
     }
   };
 
@@ -1105,7 +1092,7 @@ export function AdminDashboardView() {
             <input value={newTrackAudioUrl} onChange={(e) => setNewTrackAudioUrl(e.target.value)} placeholder="Optional MP3/Audio URL (https://...)" className="w-full h-10 px-3 rounded-lg bg-neutral-50 dark:bg-[#18181D] border border-neutral-200 dark:border-neutral-800 text-xs" />
             <div className="space-y-1.5">
               <label className="inline-flex items-center gap-1.5 text-xs text-[#C9A24B] cursor-pointer hover:underline">
-                <Upload className="w-3.5 h-3.5" /> Or upload audio clip (&lt;2MB)
+                <Upload className="w-3.5 h-3.5" /> Or upload audio to Cloudinary (MP3, M4A, WAV &lt;10MB)
                 <input type="file" accept="audio/mp3,audio/m4a,audio/wav,audio/*" onChange={handleAudioFileUpload} className="hidden" />
               </label>
               {audioUploadProgress !== null && (

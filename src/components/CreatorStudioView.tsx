@@ -38,7 +38,8 @@ import {
 } from 'firebase/firestore';
 import { useAuth } from '../contexts/AuthContext';
 import { db } from '../lib/firebase';
-import { compressImageFile, formatCompactNumber } from '../lib/media';
+import { uploadPhotoToCloudinary } from '../lib/cloudinary';
+import { formatCompactNumber } from '../lib/media';
 import { resolveMonetizationConfig } from '../lib/monetization';
 import type { AppSettings, MonetizationRequest, NavRoute, Post, Reel, Story } from '../lib/types';
 
@@ -756,7 +757,13 @@ export function CreatorStudioView({ initialTab = 'home', onBack, onNavigate }: C
                   className="hidden"
                   onChange={async (e) => {
                     const f = e.target.files?.[0];
-                    if (f) setPayoutQrDraft(await compressImageFile(f, 520, 0.78));
+                    if (f) {
+                      try {
+                        setPayoutQrDraft(await uploadPhotoToCloudinary(f, 'starkar/qr'));
+                      } catch {
+                        // silent fallback notification handled by user retrying
+                      }
+                    }
                   }}
                 />
               </label>

@@ -26,7 +26,8 @@ import {
 } from 'firebase/firestore';
 import { useAuth } from '../contexts/AuthContext';
 import { OperationType, db, handleFirestoreError } from '../lib/firebase';
-import { compressImageFile, formatRelativeTime } from '../lib/media';
+import { uploadPhotoToCloudinary } from '../lib/cloudinary';
+import { formatRelativeTime } from '../lib/media';
 import type { AppSettings, SubscriptionPlan, TransactionRecord } from '../lib/types';
 
 type Cycle = 'monthly' | 'quarterly' | 'half_yearly' | 'yearly';
@@ -154,20 +155,14 @@ export function SubscriptionsView() {
 
   const handleScreenshotPick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     setModalError('');
     try {
-      let compressed = await compressImageFile(file, 720, 0.72);
-      if (compressed.length > 175000) {
-        compressed = await compressImageFile(file, 540, 0.6);
-      }
-      if (compressed.length > 175000) {
-        setModalError('Screenshot is too large. Please upload a smaller cropped screenshot.');
-        return;
-      }
-      setScreenshotUrl(compressed);
+      const url = await uploadPhotoToCloudinary(file, 'starkar/receipts');
+      setScreenshotUrl(url);
     } catch (err) {
-      setModalError(err instanceof Error ? err.message : 'Unable to read screenshot.');
+      setModalError(err instanceof Error ? err.message : 'Unable to upload screenshot.');
     }
   };
 

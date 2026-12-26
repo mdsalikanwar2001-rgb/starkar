@@ -12,7 +12,8 @@ import {
   Sun,
 } from 'lucide-react';
 import { ASSETS } from '../lib/assets';
-import { compressImageFile, sanitizeUsername } from '../lib/media';
+import { uploadPhotoToCloudinary } from '../lib/cloudinary';
+import { sanitizeUsername } from '../lib/media';
 import { useAuth } from '../contexts/AuthContext';
 import { BrandLogo, GoldenStarSvg } from './BrandMark';
 
@@ -335,10 +336,11 @@ export function AuthFlow() {
 
   const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     try {
-      const compressed = await compressImageFile(file, 480, 0.78);
-      setSetupAvatar(compressed);
+      const url = await uploadPhotoToCloudinary(file, 'starkar/avatars');
+      setSetupAvatar(url);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to upload avatar');
     }
@@ -520,9 +522,9 @@ export function AuthFlow() {
                       const f = e.target.files?.[0];
                       if (!f) return;
                       try {
-                        setSetupPayoutQr(await compressImageFile(f, 520, 0.78));
-                      } catch {
-                        setError('Unable to process QR image.');
+                        setSetupPayoutQr(await uploadPhotoToCloudinary(f, 'starkar/qr'));
+                      } catch (err) {
+                        setError(err instanceof Error ? err.message : 'Unable to upload QR image.');
                       }
                     }}
                   />

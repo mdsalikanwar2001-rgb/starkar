@@ -59,9 +59,13 @@ import {
   stopAudioPreview,
   type AudioTrackItem,
 } from '../lib/audioCatalog';
-import { OperationType, db, handleFirestoreError, storage } from '../lib/firebase';
-import { ref, uploadBytesResumable, getDownloadURL } from 'firebase/storage';
-import { compressImageFile, extractHashtags, extractVideoThumbnail, isVideoMedia } from '../lib/media';
+import { OperationType, db, handleFirestoreError } from '../lib/firebase';
+import {
+  uploadBlobPhotoToCloudinary,
+  uploadPhotoToCloudinary,
+  uploadVideoToCloudinary,
+} from '../lib/cloudinary';
+import { extractHashtags, extractVideoThumbnail, isVideoMedia } from '../lib/media';
 import type { CustomAudioTrack, NavRoute, Reel } from '../lib/types';
 
 type CreatorMode = 'post' | 'story' | 'reel' | 'live';
@@ -132,6 +136,7 @@ export function ComposerModal({
   const [coverUrl, setCoverUrl] = useState('');
   const [editingDraftId, setEditingDraftId] = useState<string | null>(null);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [uploadStatusText, setUploadStatusText] = useState<string>('Uploading…');
   const [activeMediaType, setActiveMediaType] = useState<'image' | 'video'>('image');
   const [durationSeconds, setDurationSeconds] = useState<number>(initialMode === 'story' ? 15 : 30);
 
@@ -351,51 +356,47 @@ export function ComposerModal({
         firstFile.type.startsWith('video/') ||
         /\.(mp4|mov|webm|m4v|mkv|avi)$/i.test(firstFile.name);
       if (looksVideo) {
-        if (firstFile.size > 50 * 1024 * 1024) {
-          setError('Video size must be under 50MB.');
-          return;
-        }
         setUploadProgress(0);
+        setUploadStatusText('Compressing video (max 720p, max 10MB)…');
         setActiveMediaType('video');
         const thumbPromise = extractVideoThumbnail(firstFile);
-        const safeName = firstFile.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-        const fileRef = ref(storage, `reels/${Date.now()}_${safeName}`);
-        const uploadTask = uploadBytesResumable(fileRef, firstFile);
-        uploadTask.on(
-          'state_changed',
-          (snapshot) => {
-            const p = (snapshot.bytesTransferred / Math.max(1, snapshot.totalBytes)) * 100;
-            setUploadProgress(Math.round(p));
-          },
-          (err) => {
-            console.error('Video upload error:', err);
-            setUploadProgress(null);
-            setError('Video upload failed.');
-          },
-          async () => {
-            try {
-              const [downloadUrl, thumbUrl] = await Promise.all([
-                getDownloadURL(uploadTask.snapshot.ref),
-                thumbPromise,
-              ]);
-              const resolvedCover = thumbUrl || ASSETS.reelNightlife;
-              setUploadedLibrary((prev) =>
-                [{ url: downloadUrl, mediaType: 'video' as const, coverUrl: resolvedCover }, ...prev].slice(0, 24),
-              );
-              setMediaUrls([downloadUrl]);
-              setCoverUrl(resolvedCover);
-              if (mode === 'story') setStoryType('video');
-              setUploadProgress(null);
-              setStep('details');
-            } catch {
-              setUploadProgress(null);
-              setError('Could not get video URL.');
-            }
-          },
+        const [downloadUrl, rawThumb] = await Promise.all([
+          uploadVideoToCloudinary(
+            firstFile,
+            (pct) => setUploadProgress(pct),
+            (msg) => setUploadStatusText(msg),
+          ),
+          thumbPromise,
+        ]);
+        let resolvedCover: string = ASSETS.reelNightlife;
+        if (rawThumb) {
+          try {
+            const thumbBlob = await (await fetch(rawThumb)).blob();
+            resolvedCover = await uploadBlobPhotoToCloudinary(thumbBlob, 'starkar/photos', 'cover.jpg');
+          } catch {
+            resolvedCover = ASSETS.reelNightlife;
+          }
+        }
+        setUploadedLibrary((prev) =>
+          [{ url: downloadUrl, mediaType: 'video' as const, coverUrl: resolvedCover }, ...prev].slice(0, 24),
         );
+        setMediaUrls([downloadUrl]);
+        setCoverUrl(resolvedCover);
+        if (mode === 'story') setStoryType('video');
+        setUploadProgress(null);
+        setStep('details');
       } else {
         setActiveMediaType('image');
-        const results = await Promise.all(files.map((f) => compressImageFile(f, 920, 0.72)));
+        setUploadProgress(0);
+        setUploadStatusText('Compressing photos (max 500KB) & uploading to Cloudinary…');
+        const results: string[] = [];
+        for (let i = 0; i < files.length; i++) {
+          const url = await uploadPhotoToCloudinary(files[i], 'starkar/photos', (pct) => {
+            const overall = Math.round(((i + pct / 100) / files.length) * 100);
+            setUploadProgress(overall);
+          });
+          results.push(url);
+        }
         setUploadedLibrary((prev) => [
           ...results.map((url) => ({ url, mediaType: 'image' as const, coverUrl: url })),
           ...prev,
@@ -407,10 +408,12 @@ export function ComposerModal({
           setCoverUrl(results[0]);
           if (mode === 'story') setStoryType('photo');
         }
+        setUploadProgress(null);
         setStep('details');
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to process media.');
+      setUploadProgress(null);
+      setError(err instanceof Error ? err.message : 'Unable to upload media to Cloudinary.');
     }
   };
 
@@ -419,11 +422,17 @@ export function ComposerModal({
     e.target.value = '';
     if (!file) return;
     try {
-      const compressed = await compressImageFile(file, 720, 0.68);
-      setCoverUrl(compressed);
-      flashNotice('Reel cover updated.');
+      setUploadProgress(0);
+      setUploadStatusText('Compressing cover (max 500KB)…');
+      const uploadedUrl = await uploadPhotoToCloudinary(file, 'starkar/photos', (pct) =>
+        setUploadProgress(pct),
+      );
+      setCoverUrl(uploadedUrl);
+      setUploadProgress(null);
+      flashNotice('Reel cover uploaded to Cloudinary.');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to update cover.');
+      setUploadProgress(null);
+      setError(err instanceof Error ? err.message : 'Unable to upload cover.');
     }
   };
 
@@ -436,13 +445,30 @@ export function ComposerModal({
       const ctx = canvas.getContext('2d');
       if (ctx) {
         ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
-        setUploadedLibrary((prev) => [{ url: dataUrl, mediaType: 'image' as const, coverUrl: dataUrl }, ...prev].slice(0, 24));
-        setActiveMediaType('image');
-        setMediaUrls([dataUrl]);
-        setCoverUrl(dataUrl);
-        setStep('details');
-        if (boomerangMode) flashNotice('Boomerang frame captured.');
+        canvas.toBlob(
+          async (blob) => {
+            if (!blob) return;
+            try {
+              setUploadProgress(10);
+              setUploadStatusText('Uploading capture to Cloudinary…');
+              const cloudUrl = await uploadBlobPhotoToCloudinary(blob, 'starkar/photos', 'capture.jpg');
+              setUploadedLibrary((prev) =>
+                [{ url: cloudUrl, mediaType: 'image' as const, coverUrl: cloudUrl }, ...prev].slice(0, 24),
+              );
+              setActiveMediaType('image');
+              setMediaUrls([cloudUrl]);
+              setCoverUrl(cloudUrl);
+              setUploadProgress(null);
+              setStep('details');
+              if (boomerangMode) flashNotice('Boomerang frame captured.');
+            } catch (err) {
+              setUploadProgress(null);
+              setError(err instanceof Error ? err.message : 'Camera upload failed.');
+            }
+          },
+          'image/jpeg',
+          0.78,
+        );
         return;
       }
     }
@@ -752,7 +778,7 @@ export function ComposerModal({
       <div className="relative w-full h-full sm:h-[90vh] sm:max-w-[440px] sm:rounded-[28px] overflow-hidden flex flex-col bg-[#0B0B0E] text-white shadow-2xl border border-white/10">
         {uploadProgress !== null && (
           <div className="absolute inset-0 z-50 bg-black/80 flex flex-col items-center justify-center p-6 space-y-4">
-            <p className="text-sm font-semibold text-[#E7C97A]">Uploading video... {uploadProgress}%</p>
+            <p className="text-sm font-semibold text-[#E7C97A] text-center">{uploadStatusText} {uploadProgress}%</p>
             <div className="w-full max-w-xs bg-neutral-800 rounded-full h-2 overflow-hidden border border-white/10">
               <div className="bg-[#C9A24B] h-full transition-all duration-200" style={{ width: `${uploadProgress}%` }} />
             </div>

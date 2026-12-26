@@ -50,7 +50,8 @@ import {
 } from 'firebase/firestore';
 import { useAuth } from '../contexts/AuthContext';
 import { OperationType, db, handleFirestoreError } from '../lib/firebase';
-import { compressImageFile, formatCompactNumber, isVideoMedia, sanitizeUsername } from '../lib/media';
+import { uploadPhotoToCloudinary } from '../lib/cloudinary';
+import { formatCompactNumber, isVideoMedia, sanitizeUsername } from '../lib/media';
 import type { NavRoute, Post, PublicProfile, Reel } from '../lib/types';
 import { Avatar, GoldenStarBadge, GoldenStarSvg } from './BrandMark';
 import { FullscreenMediaModal } from './FullscreenMediaModal';
@@ -1101,7 +1102,13 @@ export function ProfileView({
                     className="hidden"
                     onChange={async (e) => {
                       const f = e.target.files?.[0];
-                      if (f) setEditAvatar(await compressImageFile(f, 420, 0.76));
+                      e.target.value = '';
+                      if (!f) return;
+                      try {
+                        setEditAvatar(await uploadPhotoToCloudinary(f, 'starkar/avatars'));
+                      } catch (err) {
+                        showToast(err instanceof Error ? err.message : 'Avatar upload failed.');
+                      }
                     }}
                   />
                 </label>
@@ -1114,7 +1121,13 @@ export function ProfileView({
                     className="hidden"
                     onChange={async (e) => {
                       const f = e.target.files?.[0];
-                      if (f) setEditCover(await compressImageFile(f, 960, 0.68));
+                      e.target.value = '';
+                      if (!f) return;
+                      try {
+                        setEditCover(await uploadPhotoToCloudinary(f, 'starkar/photos'));
+                      } catch (err) {
+                        showToast(err instanceof Error ? err.message : 'Cover upload failed.');
+                      }
                     }}
                   />
                 </label>
@@ -1286,7 +1299,13 @@ export function ProfileView({
                       className="hidden"
                       onChange={async (e) => {
                         const f = e.target.files?.[0];
-                        if (f) setEditPayoutQr(await compressImageFile(f, 520, 0.78));
+                        e.target.value = '';
+                        if (!f) return;
+                        try {
+                          setEditPayoutQr(await uploadPhotoToCloudinary(f, 'starkar/qr'));
+                        } catch (err) {
+                          showToast(err instanceof Error ? err.message : 'QR upload failed.');
+                        }
                       }}
                     />
                   </label>
