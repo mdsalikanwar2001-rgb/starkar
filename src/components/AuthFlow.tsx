@@ -28,7 +28,7 @@ export function AuthFlow() {
     clearAuthError,
     googleOAuthUrl,
     clearGoogleOAuthUrl,
-    firebaseUser,
+    authUser,
     needsProfileSetup,
     signInWithGoogle,
     signInWithGooglePopup,
@@ -73,7 +73,7 @@ export function AuthFlow() {
   const [setupPayoutUpi, setSetupPayoutUpi] = useState('');
 
   useEffect(() => {
-    if (needsProfileSetup && firebaseUser) {
+    if (needsProfileSetup && authUser) {
       let savedName = '';
       try {
         savedName = window.sessionStorage.getItem('starkar_pending_name') || '';
@@ -82,21 +82,21 @@ export function AuthFlow() {
         // Ignore storage errors
       }
       const baseName =
-        savedName || firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Creator';
+        savedName || authUser.displayName || authUser.email?.split('@')[0] || 'Creator';
       setSetupName(baseName);
       setSetupUsername(sanitizeUsername(baseName.replace(/\s+/g, '_')));
-      setSetupAvatar(firebaseUser.photoURL || '');
+      setSetupAvatar(authUser.photoURL || '');
     }
-  }, [needsProfileSetup, firebaseUser]);
+  }, [needsProfileSetup, authUser]);
 
   const formatAuthError = (
     err: unknown,
     provider: 'google' | 'email' = 'google',
   ): string => {
-    const firebaseErr = err as { code?: string; message?: string } | null;
-    const code = typeof firebaseErr?.code === 'string' ? firebaseErr.code : '';
+    const authErr = err as { code?: string; message?: string } | null;
+    const code = typeof authErr?.code === 'string' ? authErr.code : '';
     const rawMsg =
-      err instanceof Error ? err.message : typeof firebaseErr?.message === 'string' ? firebaseErr.message : String(err);
+      err instanceof Error ? err.message : typeof authErr?.message === 'string' ? authErr.message : String(err);
 
     console.error(`[STARKAR Auth Error - ${provider}]`, {
       code,
@@ -123,7 +123,7 @@ export function AuthFlow() {
     ) {
       setGoogleFallback('none');
       const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
-      return `Domain "${host}" is not authorized in Firebase Authentication. (${code || 'auth/unauthorized-domain'})`;
+      return `Domain "${host}" is not configured in Supabase Redirect URLs. (${code || 'auth/unauthorized-domain'})`;
     }
     if (
       code === 'auth/operation-not-allowed' ||
@@ -131,9 +131,9 @@ export function AuthFlow() {
     ) {
       setGoogleFallback('none');
       if (provider === 'google') {
-        return `Google Sign-In is disabled in Firebase Console. Enable it under Authentication → Sign-in method → Google. (${code || 'auth/operation-not-allowed'})`;
+        return `Google Sign-In is disabled in Supabase. Enable it under Authentication → Providers → Google. (${code || 'auth/operation-not-allowed'})`;
       }
-      return `Email/Password sign-in is disabled in Firebase Console. (${code || 'auth/operation-not-allowed'})`;
+      return `Email/Password sign-in is disabled in Supabase. (${code || 'auth/operation-not-allowed'})`;
     }
     if (
       code === 'auth/account-exists-with-different-credential' ||
@@ -153,7 +153,7 @@ export function AuthFlow() {
       }
       setGoogleFallback(provider === 'google' ? 'popup' : 'none');
       return provider === 'google'
-        ? 'Google Sign-In could not complete in this session. Tap Continue with Google again or use Popup Sign-In below.'
+        ? 'Google Sign-In could not complete in this session. Tap Continue with Google again or use Redirect Sign-In below.'
         : 'Unable to reach authentication service right now. Please try again.';
     }
     if (
@@ -161,14 +161,14 @@ export function AuthFlow() {
       rawMsg.includes('auth/web-storage-unsupported')
     ) {
       setGoogleFallback('popup');
-      return `Browser storage is blocked. Allow cookies/storage or try Popup Sign-In. (${code || 'auth/web-storage-unsupported'})`;
+      return `Browser storage is blocked. Allow cookies/storage and try again. (${code || 'auth/web-storage-unsupported'})`;
     }
     if (
       code === 'auth/invalid-api-key' ||
       rawMsg.includes('auth/invalid-api-key')
     ) {
       setGoogleFallback('none');
-      return `Invalid Firebase API key configuration. (${code || 'auth/invalid-api-key'})`;
+      return `Invalid Supabase URL or anon key configuration. (${code || 'auth/invalid-api-key'})`;
     }
     if (
       code === 'auth/user-not-found' ||
@@ -311,7 +311,7 @@ export function AuthFlow() {
           throw loginErr;
         }
       } else if (mode === 'signup') {
-        // 1. FIRST check if this email already exists in Firebase Auth
+        // 1. FIRST check if this email already exists in Supabase Auth
         try {
           const res = await checkEmailExists(cleanEmail);
           if (res.exists && res.methods.length > 0) {
@@ -404,7 +404,7 @@ export function AuthFlow() {
     return null;
   }
 
-  if (firebaseUser && profileLoadError) {
+  if (authUser && profileLoadError) {
     return (
       <div className="safe-top safe-bottom min-h-[100svh] w-full bg-[#F8F7F4] dark:bg-[#09090B] text-neutral-900 dark:text-neutral-100 flex items-center justify-center p-4">
         <div className="w-full max-w-md bg-white dark:bg-[#111114] border border-neutral-200 dark:border-neutral-800 rounded-2xl p-6 space-y-4 text-center">
@@ -432,12 +432,12 @@ export function AuthFlow() {
     );
   }
 
-  if (firebaseUser && !needsProfileSetup) {
+  if (authUser && !needsProfileSetup) {
     return null;
   }
 
   // ── Profile Setup Onboarding ──
-  if (needsProfileSetup && firebaseUser) {
+  if (needsProfileSetup && authUser) {
     return (
       <div className="safe-top safe-bottom min-h-[100svh] h-auto w-full overflow-y-auto overflow-x-clip bg-[#F8F7F4] dark:bg-[#09090B] text-neutral-900 dark:text-neutral-100 flex items-center justify-center p-4 sm:p-6">
         <div className="w-full max-w-xl bg-white dark:bg-[#111114] border border-neutral-200 dark:border-neutral-800 rounded-2xl p-8">

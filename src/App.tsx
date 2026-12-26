@@ -61,7 +61,7 @@ function getInitialRoute(): NavRoute {
 }
 
 function StarkarApp() {
-  const { authReady, profileLoaded, firebaseUser, profile, needsProfileSetup, isAdmin } = useAuth();
+  const { authReady, profileLoaded, authUser, profile, needsProfileSetup, isAdmin } = useAuth();
   const [splashTimerDone, setSplashTimerDone] = useState(false);
   const [route, setRoute] = useState<NavRoute>(getInitialRoute);
   const [viewedProfileUid, setViewedProfileUid] = useState<string | null>(null);
@@ -219,10 +219,10 @@ function StarkarApp() {
     };
   }, [composerMode, goBackInApp, route, viewedProfileUid]);
 
-  const isCheckingSession = !authReady || (Boolean(firebaseUser) && !profileLoaded);
+  const isCheckingSession = !authReady || (Boolean(authUser) && !profileLoaded);
   const showSplash = isCheckingSession || !splashTimerDone;
 
-  // Never show Login/Signup before onAuthStateChanged & profile lookup finish
+  // Never show Login/Signup before Supabase Auth session & profile lookup finish
   if (isCheckingSession) {
     return (
       <>
@@ -232,7 +232,7 @@ function StarkarApp() {
     );
   }
 
-  if (!firebaseUser || needsProfileSetup || !profile) {
+  if (!authUser || needsProfileSetup || !profile) {
     return (
       <>
         <SplashScreen visible={showSplash} />

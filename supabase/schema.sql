@@ -193,15 +193,45 @@ select
 from public.app_documents
 where collection = 'posts';
 
-create or replace view public.profiles_view as
-select
-  id,
-  data ->> 'username' as username,
-  data ->> 'displayName' as "displayName",
-  data ->> 'avatarUrl' as "avatarUrl",
-  coalesce((data ->> 'followersCount')::int, 0) as "followersCount",
-  coalesce((data ->> 'followingCount')::int, 0) as "followingCount",
-  created_at,
-  updated_at
-from public.app_documents
-where collection = 'profiles';
+-- Real profiles table for direct user profile lookups & writes on login
+drop view if exists public.profiles_view;
+create table if not exists public.profiles (
+  id text primary key,
+  uid text not null,
+  username text not null,
+  "displayName" text not null default 'STARKAR Member',
+  email text not null default '',
+  "avatarUrl" text not null default '',
+  bio text not null default '',
+  website text not null default '',
+  location text not null default '',
+  "isPrivate" boolean not null default false,
+  "followersCount" integer not null default 0,
+  "followingCount" integer not null default 0,
+  "postsCount" integer not null default 0,
+  "reelsCount" integer not null default 0,
+  status text not null default 'active',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+alter table public.profiles enable row level security;
+
+drop policy if exists "Public read profiles" on public.profiles;
+create policy "Public read profiles"
+  on public.profiles
+  for select
+  using (true);
+
+drop policy if exists "Users insert own profile" on public.profiles;
+create policy "Users insert own profile"
+  on public.profiles
+  for insert
+  with check (auth.role() = 'authenticated' and (id = auth.uid()::text or public.is_starkar_admin()));
+
+drop policy if exists "Users update own profile" on public.profiles;
+create policy "Users update own profile"
+  on public.profiles
+  for update
+  using (auth.role() = 'authenticated' and (id = auth.uid()::text or public.is_starkar_admin()))
+  with check (auth.role() = 'authenticated');

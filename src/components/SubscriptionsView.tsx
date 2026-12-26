@@ -90,7 +90,7 @@ const FALLBACK_CATALOG: SubscriptionPlan[] = [
 ];
 
 export function SubscriptionsView() {
-  const { profile, firebaseUser } = useAuth();
+  const { profile, authUser } = useAuth();
   const [plans, setPlans] = useState<SubscriptionPlan[]>(FALLBACK_CATALOG);
   const [cycle, setCycle] = useState<Cycle>('monthly');
   const [txs, setTxs] = useState<TransactionRecord[]>([]);
@@ -189,7 +189,7 @@ export function SubscriptionsView() {
         userId: profile.uid,
         userName: (profile.displayName || '').slice(0, 80),
         userUsername: (profile.username || '').slice(0, 30),
-        userEmail: (firebaseUser?.email || '').slice(0, 160),
+        userEmail: (authUser?.email || '').slice(0, 160),
         planId: selectedPlan.id,
         planName: selectedPlan.name.slice(0, 60),
         billingCycle: cycle,

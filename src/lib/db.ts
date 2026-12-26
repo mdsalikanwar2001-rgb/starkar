@@ -557,6 +557,39 @@ function subscribeLocal(colPath: string, cb: () => void): () => void {
   };
 }
 
+async function mirrorProfileRow(
+  sb: Awaited<ReturnType<typeof ensureSupabase>>,
+  id: string,
+  data: Record<string, unknown>,
+  nowIso: string,
+): Promise<void> {
+  try {
+    await sb.from('profiles').upsert(
+      {
+        id,
+        uid: String(data.uid || id),
+        username: String(data.username || `user_${id.slice(0, 6)}`),
+        displayName: String(data.displayName || 'STARKAR Member'),
+        email: String(data.email || ''),
+        avatarUrl: String(data.avatarUrl || ''),
+        bio: String(data.bio || ''),
+        website: String(data.website || ''),
+        location: String(data.location || ''),
+        isPrivate: Boolean(data.isPrivate),
+        followersCount: typeof data.followersCount === 'number' ? data.followersCount : 0,
+        followingCount: typeof data.followingCount === 'number' ? data.followingCount : 0,
+        postsCount: typeof data.postsCount === 'number' ? data.postsCount : 0,
+        reelsCount: typeof data.reelsCount === 'number' ? data.reelsCount : 0,
+        status: String(data.status || 'active'),
+        updated_at: nowIso,
+      },
+      { onConflict: 'id' },
+    );
+  } catch {
+    // Non-blocking mirror if standalone public.profiles table is not created yet
+  }
+}
+
 export async function setDoc(
   ref: DocumentReference,
   rawData: Record<string, unknown>,
@@ -597,6 +630,9 @@ export async function setDoc(
     { onConflict: 'collection,id' },
   );
   if (error) throw new Error(error.message);
+  if (ref.collection === 'profiles') {
+    void mirrorProfileRow(sb, ref.id, nextData, nowIso);
+  }
   notifyCollectionChange(ref.collection);
 }
 
@@ -631,6 +667,9 @@ export async function updateDoc(
     { onConflict: 'collection,id' },
   );
   if (error) throw new Error(error.message);
+  if (ref.collection === 'profiles') {
+    void mirrorProfileRow(sb, ref.id, nextData, nowIso);
+  }
   notifyCollectionChange(ref.collection);
 }
 

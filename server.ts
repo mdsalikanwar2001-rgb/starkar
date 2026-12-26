@@ -90,17 +90,75 @@ app.get('/version.json', (_req, res) => {
   res.sendFile(process.env.NODE_ENV === 'production' ? distVersion : rootVersion);
 });
 
-function getPublicSupabaseConfig(): { url: string; anonKey: string } {
+function isSupabaseSecretKey(key: string): boolean {
+  if (!key) return false;
+  if (key.startsWith('sb_secret_')) return true;
+  const parts = key.split('.');
+  if (parts.length === 3) {
+    try {
+      const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as {
+        role?: string;
+      };
+      if (payload.role === 'service_role') return true;
+    } catch {
+      // Ignore malformed JWT payloads
+    }
+  }
+  return false;
+}
+
+function isPlaceholderSupabaseUrl(url: string): boolean {
+  if (!url) return true;
+  return /PASTE-KARO-YAHA|your-project|example\.supabase\.co/i.test(url) || !/^https:\/\/[a-z0-9-]+\.supabase\.co\/?$/i.test(url);
+}
+
+function getPublicSupabaseConfig(): { url: string; anonKey: string; error?: string } {
   const url = (
     process.env.VITE_SUPABASE_URL ||
     process.env.SUPABASE_URL ||
     ''
   ).trim();
+  const rawAnonCandidates = [
+    process.env.VITE_SUPABASE_ANON_KEY,
+    process.env.VITE_SUPABASE_PUBLISHABLE_KEY,
+    process.env.SUPABASE_ANON_KEY,
+    process.env.SUPABASE_PUBLISHABLE_KEY,
+  ];
   const anonKey = (
-    process.env.VITE_SUPABASE_ANON_KEY ||
-    process.env.SUPABASE_ANON_KEY ||
-    ''
+    rawAnonCandidates.find((val) => {
+      const trimmed = (val || '').trim();
+      return trimmed.length > 0 && !isSupabaseSecretKey(trimmed);
+    }) || ''
   ).trim();
+
+  const onlySecretProvided =
+    !anonKey &&
+    rawAnonCandidates.some((val) => isSupabaseSecretKey((val || '').trim()));
+
+  if (!url || isPlaceholderSupabaseUrl(url)) {
+    return {
+      url: '',
+      anonKey: '',
+      error:
+        'VITE_SUPABASE_URL is missing or invalid. Set your real https://<project-id>.supabase.co URL in Settings > Secrets.',
+    };
+  }
+  if (onlySecretProvided) {
+    return {
+      url: '',
+      anonKey: '',
+      error:
+        'Secret Key (sb_secret_...) cannot be used in the Frontend. Replace VITE_SUPABASE_ANON_KEY in Settings > Secrets with your Supabase Publishable / Anon Key (sb_publishable_... or eyJ...).',
+    };
+  }
+  if (!anonKey) {
+    return {
+      url: '',
+      anonKey: '',
+      error:
+        'Missing VITE_SUPABASE_ANON_KEY (Publishable Key) in Settings > Secrets.',
+    };
+  }
   return { url, anonKey };
 }
 
@@ -117,18 +175,20 @@ app.get('/api/health', (_req, res) => {
           process.env.CLOUDINARY_API_KEY &&
           process.env.CLOUDINARY_API_SECRET,
       ),
-      supabase: Boolean(sb.url && sb.anonKey),
+      supabase: Boolean(sb.url && sb.anonKey && !sb.error),
     },
   });
 });
 
-// Safe public runtime Supabase config (anon key is public by design; never expose service role key)
+// Safe public runtime Supabase config (publishable/anon key only; never expose secret/service_role key)
 app.get('/api/supabase/config', (_req, res) => {
   const sb = getPublicSupabaseConfig();
-  if (!sb.url || !sb.anonKey) {
+  if (!sb.url || !sb.anonKey || sb.error) {
     return res.status(503).json({
       configured: false,
-      error: 'Missing VITE_SUPABASE_URL or VITE_SUPABASE_ANON_KEY in Settings > Secrets.',
+      error:
+        sb.error ||
+        'Missing VITE_SUPABASE_URL or VITE_SUPABASE_ANON_KEY in Settings > Secrets.',
     });
   }
   return res.json({ configured: true, url: sb.url, anonKey: sb.anonKey });

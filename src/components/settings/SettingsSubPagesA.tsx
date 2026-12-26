@@ -80,17 +80,17 @@ export function SettingsSubPagesA({
   showError,
   onDownloadData,
 }: SubPagesAProps) {
-  const { firebaseUser, profile, privateData, updatePrivatePrefs, sendResetEmail, logout } = useAuth();
+  const { authUser, profile, privateData, updatePrivatePrefs, sendResetEmail, logout } = useAuth();
 
   // Personal details local state
   const [nameInput, setNameInput] = useState(profile?.displayName || '');
   const [birthdayInput, setBirthdayInput] = useState(privateData?.birthday || '');
-  const [emailInput, setEmailInput] = useState(privateData?.email || firebaseUser?.email || '');
+  const [emailInput, setEmailInput] = useState(privateData?.email || authUser?.email || '');
   const [phoneInput, setPhoneInput] = useState(privateData?.phone || '');
   const [savingPersonal, setSavingPersonal] = useState(false);
 
   // Security inputs
-  const [resetEmailInput, setResetEmailInput] = useState(firebaseUser?.email || '');
+  const [resetEmailInput, setResetEmailInput] = useState(authUser?.email || '');
   const [pinInput, setPinInput] = useState('');
   const [appLockPinInput, setAppLockPinInput] = useState('');
   const [bioSupported, setBioSupported] = useState(false);
@@ -124,9 +124,9 @@ export function SettingsSubPagesA({
 
   useEffect(() => {
     setBirthdayInput(privateData?.birthday || '');
-    setEmailInput(privateData?.email || firebaseUser?.email || '');
+    setEmailInput(privateData?.email || authUser?.email || '');
     setPhoneInput(privateData?.phone || '');
-  }, [privateData?.birthday, privateData?.email, privateData?.phone, firebaseUser?.email]);
+  }, [privateData?.birthday, privateData?.email, privateData?.phone, authUser?.email]);
 
   useEffect(() => {
     if (page !== 'app_lock') return;
@@ -212,7 +212,7 @@ export function SettingsSubPagesA({
         email: emailInput.trim().slice(0, 160),
         phone: phoneInput.trim().slice(0, 30),
       });
-      showNotice('Personal details saved to Firebase.');
+      showNotice('Personal details saved to Supabase.');
     } catch {
       showError('Unable to save personal details.');
     } finally {
@@ -222,7 +222,7 @@ export function SettingsSubPagesA({
 
   const handlePasswordReset = async (e: React.FormEvent) => {
     e.preventDefault();
-    const target = resetEmailInput.trim() || firebaseUser?.email || '';
+    const target = resetEmailInput.trim() || authUser?.email || '';
     if (!target) {
       showError('Please enter your registered email address.');
       return;

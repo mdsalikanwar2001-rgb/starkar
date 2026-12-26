@@ -93,7 +93,7 @@ const GRADIENT_PRESETS = [
 ];
 
 export function AdminDashboardView() {
-  const { isAdmin, adminRole, firebaseUser } = useAuth();
+  const { isAdmin, adminRole, authUser } = useAuth();
   const [tab, setTab] = useState<AdminTab>('overview');
   const [users, setUsers] = useState<PublicProfile[]>([]);
   const [posts, setPosts] = useState<Post[]>([]);
@@ -157,10 +157,10 @@ export function AdminDashboardView() {
   };
 
   const writeAudit = async (action: string, targetType: string, targetId: string, summary: string) => {
-    if (!firebaseUser) return;
+    if (!authUser) return;
     await addDoc(collection(db, 'audit_logs'), {
-      actorId: firebaseUser.uid,
-      actorEmail: firebaseUser.email || 'admin',
+      actorId: authUser.uid,
+      actorEmail: authUser.email || 'admin',
       action: action.slice(0, 80),
       targetType: targetType.slice(0, 40),
       targetId: targetId.slice(0, 128),
@@ -249,7 +249,7 @@ export function AdminDashboardView() {
       await updateDoc(doc(db, 'transactions', tx.id), {
         status: decision,
         adminNote: note.slice(0, 300),
-        reviewedBy: firebaseUser?.uid || '',
+        reviewedBy: authUser?.uid || '',
         updatedAt: serverTimestamp(),
       });
 
@@ -267,7 +267,7 @@ export function AdminDashboardView() {
 
       await addDoc(collection(db, 'notifications'), {
         recipientId: tx.userId,
-        actorId: firebaseUser?.uid || '',
+        actorId: authUser?.uid || '',
         actorName: 'STARKAR Billing',
         type: 'subscription',
         entityId: tx.id,
@@ -305,7 +305,7 @@ export function AdminDashboardView() {
       await updateDoc(doc(db, 'monetization_requests', req.id), {
         status: decision,
         adminNote: note,
-        reviewedBy: firebaseUser?.uid || '',
+        reviewedBy: authUser?.uid || '',
         updatedAt: serverTimestamp(),
       });
       await updateDoc(doc(db, 'profiles', req.userId), {
@@ -314,7 +314,7 @@ export function AdminDashboardView() {
       });
       await addDoc(collection(db, 'notifications'), {
         recipientId: req.userId,
-        actorId: firebaseUser?.uid || '',
+        actorId: authUser?.uid || '',
         actorName: 'STARKAR Monetization',
         type: 'monetization',
         entityId: req.id,
@@ -615,7 +615,7 @@ export function AdminDashboardView() {
     await updateDoc(doc(db, 'golden_star_applications', app.id), {
       status: decision,
       reviewNotes: note,
-      reviewedBy: firebaseUser?.uid || '',
+      reviewedBy: authUser?.uid || '',
       updatedAt: serverTimestamp(),
     });
     await updateDoc(doc(db, 'profiles', app.userId), {
@@ -649,7 +649,7 @@ export function AdminDashboardView() {
   const handleResolveReport = async (rep: ModerationReport, decision: 'resolved' | 'dismissed') => {
     await updateDoc(doc(db, 'reports', rep.id), {
       status: decision,
-      reviewedBy: firebaseUser?.uid || '',
+      reviewedBy: authUser?.uid || '',
       resolutionNote: `Moderator marked ${decision}.`,
       updatedAt: serverTimestamp(),
     });
@@ -700,7 +700,7 @@ export function AdminDashboardView() {
       goldenStarQuarterlyPrice: Math.max(0, Number(settings.goldenStarQuarterlyPrice ?? 1299)),
       goldenStarHalfYearlyPrice: Math.max(0, Number(settings.goldenStarHalfYearlyPrice ?? 2399)),
       goldenStarYearlyPrice: Math.max(0, Number(settings.goldenStarYearlyPrice ?? 4499)),
-      updatedBy: firebaseUser?.uid || '',
+      updatedBy: authUser?.uid || '',
       updatedAt: serverTimestamp(),
     };
     await setDoc(doc(db, 'app_settings', 'global'), cleanSettings, { merge: true });

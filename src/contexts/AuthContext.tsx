@@ -68,7 +68,7 @@ function mapSupabaseUser(user: SupabaseUser | null): AuthUser | null {
 }
 
 interface AuthContextValue {
-  firebaseUser: AuthUser | null;
+  authUser: AuthUser | null;
   profile: PublicProfile | null;
   privateData: UserPrivate | null;
   authReady: boolean;
@@ -135,6 +135,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const pendingPhoneRef = React.useRef<string>('');
   const userDocCheckedRef = React.useRef<string | null>(null);
   const currentUidRef = React.useRef<string | null>(null);
+  const autoProvisionedUidRef = React.useRef<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -169,8 +170,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (!active) return;
 
         // Read persisted local session BEFORE deciding Login vs Home (never logout on refresh!)
-        const { data: sessionRes, error: sessionErr } = await supabase.auth.getSession();
+        let { data: sessionRes, error: sessionErr } = await supabase.auth.getSession();
         if (!active) return;
+
+        // Ensure PKCE ?code=... from Google redirect is exchanged if not already completed
+        if (!sessionRes.session && typeof window !== 'undefined') {
+          const params = new URLSearchParams(window.location.search);
+          const pkceCode = params.get('code');
+          if (pkceCode) {
+            const exchanged = await supabase.auth.exchangeCodeForSession(pkceCode);
+            if (!active) return;
+            if (exchanged.error) {
+              console.error('[STARKAR Auth] PKCE code exchange error:', exchanged.error.message);
+              setAuthError(exchanged.error);
+            } else {
+              sessionRes = { session: exchanged.data.session };
+              sessionErr = null;
+            }
+          }
+        }
+
         if (sessionErr) {
           console.error('[STARKAR Auth] Supabase session check failed:', sessionErr.message);
         }
@@ -192,6 +211,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               const cleanUrl = new URL(window.location.href);
               cleanUrl.searchParams.delete('code');
               cleanUrl.searchParams.delete('state');
+              cleanUrl.hash = '';
               window.history.replaceState(null, '', cleanUrl.pathname + cleanUrl.search);
             } catch {
               // ignore
@@ -322,6 +342,63 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               .catch(() => {});
           }
           setProfileLoaded(true);
+        } else if (autoProvisionedUidRef.current !== uid) {
+          // Auto-save user into Supabase "profiles" table right after login so user lands on Home/Feed immediately
+          autoProvisionedUidRef.current = uid;
+          const rawBase =
+            authUser.displayName ||
+            authUser.email?.split('@')[0] ||
+            'starkar';
+          const safeBase = sanitizeUsername(rawBase).slice(0, 20) || 'user';
+          const uniqueUsername = sanitizeUsername(`${safeBase}_${uid.slice(0, 5)}`).slice(0, 30);
+          const displayName = (authUser.displayName || authUser.email?.split('@')[0] || 'STARKAR Member').slice(0, 60);
+          const avatarUrl = (authUser.photoURL || '').slice(0, 2000);
+          const emailClean = (authUser.email || '').slice(0, 160);
+          const autoProfile = {
+            uid,
+            username: uniqueUsername,
+            displayName,
+            email: emailClean,
+            bio: '',
+            avatarUrl,
+            coverUrl: '',
+            website: '',
+            location: '',
+            isPrivate: false,
+            isGoldenStar: false,
+            identityVerified: false,
+            subscriptionTier: 'free',
+            profileTheme: 'obsidian',
+            profileMusicTitle: '',
+            followersCount: 0,
+            followingCount: 0,
+            postsCount: 0,
+            reelsCount: 0,
+            status: 'active',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+          void setDoc(profileRef, autoProfile, { merge: true })
+            .then(() => {
+              try {
+                window.localStorage.setItem('starkar_active_route', 'feed');
+              } catch {
+                // ignore
+              }
+              setProfile(autoProfile as unknown as PublicProfile);
+              setProfileDocMissing(false);
+              setProfileLoaded(true);
+            })
+            .catch((err) => {
+              const msg = err instanceof Error ? err.message : String(err);
+              console.error('Supabase auto-profile save failed:', msg);
+              setProfileLoadError(
+                /app_documents|profiles|schema cache|does not exist/i.test(msg)
+                  ? 'Supabase table "app_documents" / "profiles" abhi create nahi hui hai. Supabase Dashboard -> SQL Editor me supabase/schema.sql run karein, phir Retry dabayein.'
+                  : msg || 'Unable to save user profile to Supabase.',
+              );
+              setProfileLoaded(true);
+            });
         } else {
           setProfile(null);
           setProfileDocMissing(true);
@@ -444,14 +521,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const clearAuthError = () => setAuthError(null);
   const clearGoogleOAuthUrl = () => setGoogleOAuthUrl(null);
 
+  const getOAuthRedirectUrl = (): string | undefined => {
+    if (typeof window === 'undefined') return undefined;
+    if (window.location.hostname === 'mdsalikanwar2001-rgb.github.io') {
+      return 'https://mdsalikanwar2001-rgb.github.io/starkar/';
+    }
+    return `${window.location.origin}${window.location.pathname}`;
+  };
+
   const startGoogleOAuth = async () => {
     setAuthError(null);
     setGoogleOAuthUrl(null);
     const supabase = await ensureSupabase();
-    const redirectTo =
-      typeof window !== 'undefined'
-        ? `${window.location.origin}${window.location.pathname}`
-        : undefined;
+    const redirectTo = getOAuthRedirectUrl();
 
     let inIframe = false;
     try {
@@ -820,7 +902,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   return (
     <AuthContext.Provider
       value={{
-        firebaseUser: authUser,
+        authUser,
         profile,
         privateData,
         authReady,

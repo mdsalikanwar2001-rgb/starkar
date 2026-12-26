@@ -10,7 +10,7 @@ import {
 } from 'drizzle-orm/pg-core';
 
 export const users = pgTable('users', {
-  uid: text('uid').primaryKey(), // Exact Firebase Auth UID
+  uid: text('uid').primaryKey(), // Exact Supabase Auth UID
   email: text('email'),
   username: text('username').notNull().default(''),
   displayName: text('display_name').notNull().default(''),

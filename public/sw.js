@@ -1,4 +1,4 @@
-const CACHE_NAME = 'starkar-v3';
+const CACHE_NAME = 'starkar-v4';
 const PRECACHE_URLS = [
   '/starkar/',
   '/starkar/index.html',
@@ -41,18 +41,16 @@ function shouldBypassCompletely(url) {
   const host = url.hostname.toLowerCase();
   const path = url.pathname;
 
-  // Never touch Firebase reserved routes (/__/auth/, /__/firebase/, etc.)
+  // Never intercept reserved auth/API/version routes
   if (
     path.includes('/__/') ||
-    path.includes('/__/auth') ||
-    path.includes('/__/firebase') ||
     path.includes('/api/') ||
     path.endsWith('/version.json')
   ) {
     return true;
   }
 
-  // Never touch OAuth/auth callback URLs
+  // Never touch OAuth/auth callback URLs (Supabase PKCE / OAuth)
   for (const key of AUTH_QUERY_KEYS) {
     if (url.searchParams.has(key)) {
       return true;
@@ -60,7 +58,7 @@ function shouldBypassCompletely(url) {
   }
 
   // Allow caching Google Fonts only; bypass ALL other cross-origin requests
-  // (Firebase Auth, Identity Toolkit, Firestore, Storage, Google OAuth, gstatic, etc.)
+  // (Supabase Auth/DB, Cloudinary, Google OAuth, etc.)
   if (url.origin !== self.location.origin) {
     return !FONT_HOSTS.has(host);
   }
@@ -125,7 +123,7 @@ self.addEventListener('fetch', (event) => {
 
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
 
-  // COMPLETELY disable Service Worker for /__/auth/, Firebase, Google OAuth, APIs, version.json, and non-font cross-origin requests.
+  // Completely bypass Service Worker for OAuth callbacks, Supabase/Cloudinary APIs, and version.json
   if (shouldBypassCompletely(url)) {
     return;
   }

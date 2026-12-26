@@ -743,7 +743,7 @@ export function SettingsSubPagesB({ page, showNotice, showError }: SubPagesBProp
               <p className="text-sm font-semibold text-neutral-900 dark:text-neutral-100 flex items-center gap-2">
                 <ShieldCheck className="w-4 h-4" /> Privacy Policy
               </p>
-              <p>Your private contact details, messages, and settings are isolated strictly for your account and synced securely via Firebase rules. Direct messages are visible only to participants.</p>
+              <p>Your private contact details, messages, and settings are isolated strictly for your account and synced securely via Supabase Postgres row-level security. Direct messages are visible only to participants.</p>
             </>
           )}
           {aboutTab === 'guidelines' && (
