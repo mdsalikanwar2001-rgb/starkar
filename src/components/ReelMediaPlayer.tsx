@@ -9,6 +9,7 @@ import {
   preloadAudioUrl,
   resolveCatalogTrack,
   resolvePlayableAudioUrl,
+  setSharedAudioSrc,
   type AudioTrackItem,
 } from '../lib/audioCatalog';
 import { isVideoMedia } from '../lib/media';
@@ -21,7 +22,6 @@ let tracksPromise: Promise<AudioTrackItem[]> | null = null;
 
 // Ownership tracking for the single shared Audio element across Reels & Stories
 let activeOwnerToken: symbol | null = null;
-let currentLoadedAudioUrl = '';
 
 export function invalidateAudioTracksCache(): void {
   cachedFirestoreTracks = null;
@@ -286,13 +286,9 @@ export function ReelMediaPlayer({
     }
 
     if (aud && resolvedAudioUrl) {
-      if (currentLoadedAudioUrl !== resolvedAudioUrl) {
-        currentLoadedAudioUrl = resolvedAudioUrl;
-        aud.src = resolvedAudioUrl;
+      const changed = setSharedAudioSrc(aud, resolvedAudioUrl, true);
+      if (changed) {
         aud.currentTime = 0;
-        aud.preload = 'auto';
-        aud.loop = true;
-        aud.load();
       }
       aud.playbackRate = playbackRate;
       aud.volume = 1.0;

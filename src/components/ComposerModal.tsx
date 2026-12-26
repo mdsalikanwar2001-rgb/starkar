@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowLeft,
   Bookmark,
   Calendar,
@@ -21,6 +22,7 @@ import {
   MapPin,
   MessageSquareText,
   Music2,
+  Pause,
   Play,
   Radio,
   RefreshCw,
@@ -68,6 +70,7 @@ import {
 } from '../lib/cloudinary';
 import { uploadReelVideoToR2 } from '../lib/r2';
 import { extractHashtags, extractVideoThumbnail, isVideoMedia } from '../lib/media';
+import { invalidateAudioTracksCache } from './ReelMediaPlayer';
 import type { CustomAudioTrack, NavRoute, Reel } from '../lib/types';
 
 type CreatorMode = 'post' | 'story' | 'reel' | 'live';
@@ -188,6 +191,11 @@ export function ComposerModal({
   const [customAudioInput, setCustomAudioInput] = useState('');
   const [playingTrackId, setPlayingTrackId] = useState<string | null>(null);
   const [customTracks, setCustomTracks] = useState<AudioTrackItem[]>([]);
+  const [audioError, setAudioError] = useState('');
+  const [storageReady, setStorageReady] = useState<{
+    cloudinary: boolean;
+    cloudflareR2: boolean;
+  } | null>(null);
 
   // AI & submission state
   const [aiBusy, setAiBusy] = useState(false);
@@ -262,10 +270,26 @@ export function ComposerModal({
     };
   }, [step, facingMode, mode, storyType]);
 
-  // Load live custom songs/audio managed from the platform catalog
+  // Check media storage configuration (Cloudflare R2 & Cloudinary) honestly from /api/health
+  useEffect(() => {
+    fetch('/api/health')
+      .then((res) => res.json())
+      .then((data: { integrations?: { cloudinary?: boolean; cloudflareR2?: boolean } }) => {
+        if (data?.integrations) {
+          setStorageReady({
+            cloudinary: Boolean(data.integrations.cloudinary),
+            cloudflareR2: Boolean(data.integrations.cloudflareR2),
+          });
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  // Load live custom songs/audio managed from the platform catalog (refresh whenever audio sheet opens)
   useEffect(() => {
     if (!profile) return;
-    getDocs(query(collection(db, 'audio_tracks'), where('isActive', '==', true), limit(60)))
+    invalidateAudioTracksCache();
+    getDocs(query(collection(db, 'audio_tracks'), where('isActive', '==', true), limit(150)))
       .then((snap) => {
         const mapped: AudioTrackItem[] = snap.docs.map((d) => {
           const data = d.data() as Omit<CustomAudioTrack, 'id'>;
@@ -285,7 +309,7 @@ export function ComposerModal({
         setCustomTracks(mapped);
       })
       .catch(() => {});
-  }, [profile]);
+  }, [profile, showAudioSheet]);
 
   // Cleanup audio on close
   useEffect(() => {
@@ -356,10 +380,10 @@ export function ComposerModal({
       const firstFile = files[0];
       const looksVideo =
         firstFile.type.startsWith('video/') ||
-        /\.(mp4|mov|webm|m4v|mkv|avi)$/i.test(firstFile.name);
+        /\.(mp4|mov|webm|m4v|mkv|avi|3gp)$/i.test(firstFile.name);
       if (looksVideo) {
         setUploadProgress(0);
-        setUploadStatusText('Compressing video (max 720p, max 10MB)…');
+        setUploadStatusText('Checking & preparing video (max 720p, 10MB)…');
         setActiveMediaType('video');
         const thumbPromise = extractVideoThumbnail(firstFile);
         const [downloadUrl, rawThumb] = await Promise.all([
@@ -414,8 +438,9 @@ export function ComposerModal({
         setStep('details');
       }
     } catch (err) {
+      console.error('Composer upload failed:', err);
       setUploadProgress(null);
-      setError(err instanceof Error ? err.message : 'Unable to upload media to Cloudinary.');
+      setError(err instanceof Error ? err.message : 'Unable to upload media.');
     }
   };
 
@@ -543,23 +568,34 @@ export function ComposerModal({
 
   const handleSelectTrack = (track: AudioTrackItem) => {
     setError('');
-    setSelectedAudio(`${track.title} · ${track.artist}`);
-    setSelectedAudioTrackObj(track);
-    setPlayingTrackId(track.id);
-    if (track.audioUrl && !isValidRemoteAudioUrl(track.audioUrl)) {
+    setAudioError('');
+    if (playingTrackId === track.id) {
+      stopAudioPreview();
       setPlayingTrackId(null);
-      setError('Song URL invalid');
-      flashNotice('Song URL invalid');
       return;
     }
+    setSelectedAudio(`${track.title} · ${track.artist}`);
+    setSelectedAudioTrackObj(track);
+    if (track.audioUrl && !isValidRemoteAudioUrl(track.audioUrl)) {
+      stopAudioPreview();
+      setPlayingTrackId(null);
+      setAudioError('Song URL invalid — this track cannot be played.');
+      setError('Song URL invalid');
+      return;
+    }
+    setPlayingTrackId(track.id);
     playTrackPreview(track, {
       onError: (msg) => {
         setPlayingTrackId(null);
+        setAudioError(msg);
         setError(msg);
-        flashNotice(msg);
       },
     });
-    flashNotice(`Audio selected: ${track.title}`);
+    if (!track.audioUrl && !STARKAR_AUDIO_CATALOG.some((c) => c.id === track.id)) {
+      setAudioError('This song was published without an MP3 URL (playing fallback preview tone).');
+    } else {
+      flashNotice(`Audio selected: ${track.title}`);
+    }
   };
 
   const handleGenerateAiCaption = async () => {
@@ -794,7 +830,7 @@ export function ComposerModal({
       <input
         ref={videoInputRef}
         type="file"
-        accept="video/*"
+        accept="video/mp4,video/quicktime,video/webm,video/*"
         onChange={handleFileChange}
         className="hidden"
       />
@@ -856,21 +892,57 @@ export function ComposerModal({
             <div className="grid grid-cols-2 gap-2 px-4 pb-2.5">
               <button
                 type="button"
-                onClick={() => photoInputRef.current?.click()}
-                className="h-10 rounded-xl bg-[#1A1B20] border border-white/15 hover:border-[#C9A24B] text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+                disabled={uploadProgress !== null}
+                onClick={() => {
+                  setError('');
+                  photoInputRef.current?.click();
+                }}
+                className="h-10 rounded-xl bg-[#1A1B20] border border-white/15 hover:border-[#C9A24B] text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
               >
                 <ImageIcon className="w-4 h-4 text-[#E7C97A]" />
                 Choose Photo
               </button>
               <button
                 type="button"
-                onClick={() => videoInputRef.current?.click()}
-                className="h-10 rounded-xl gold-gradient-bg text-[#09090B] text-xs font-semibold inline-flex items-center justify-center gap-2 hover:opacity-95 transition-opacity"
+                disabled={uploadProgress !== null}
+                onClick={() => {
+                  setError('');
+                  videoInputRef.current?.click();
+                }}
+                className="h-10 rounded-xl gold-gradient-bg text-[#09090B] text-xs font-semibold inline-flex items-center justify-center gap-2 hover:opacity-95 transition-opacity disabled:opacity-50"
               >
                 <Film className="w-4 h-4" />
                 Choose Video
               </button>
             </div>
+
+            {storageReady && (!storageReady.cloudflareR2 || !storageReady.cloudinary) && (
+              <div className="mx-4 mb-2.5 px-3 py-2 rounded-xl bg-amber-500/15 border border-amber-400/35 text-[11px] text-amber-200 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                <span>
+                  {!storageReady.cloudflareR2 && !storageReady.cloudinary
+                    ? 'Video & photo uploads require adding Cloudflare R2 and Cloudinary keys in Settings > Secrets.'
+                    : !storageReady.cloudflareR2
+                      ? 'Video upload requires Cloudflare R2 keys (R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME, R2_PUBLIC_BASE_URL) in Settings > Secrets.'
+                      : 'Photo upload requires Cloudinary keys in Settings > Secrets.'}
+                </span>
+              </div>
+            )}
+
+            {error && (
+              <div className="mx-4 mb-2.5 px-3 py-2.5 rounded-xl bg-red-500/15 border border-red-400/40 text-[11px] text-red-200 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                <span className="flex-1 break-words">{error}</span>
+                <button
+                  type="button"
+                  onClick={() => setError('')}
+                  className="text-red-300 hover:text-white shrink-0"
+                  aria-label="Dismiss error"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
 
             <div className="flex items-center gap-2 px-4 pb-3 overflow-x-auto no-scrollbar">
               <button
@@ -1140,6 +1212,16 @@ export function ComposerModal({
                 <Settings className="w-5 h-5" />
               </button>
             </div>
+
+            {error && (
+              <div className="relative z-20 mx-4 px-3 py-2 rounded-xl bg-red-600/85 border border-red-300/40 text-[11px] text-white flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span className="flex-1 break-words">{error}</span>
+                <button type="button" onClick={() => setError('')} aria-label="Dismiss error">
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
 
             {/* Left Vertical Tools (Screenshot 3: Aa Create, ∞ Boomerang, Layout, v) */}
             {mode !== 'live' && (
@@ -1480,20 +1562,51 @@ export function ComposerModal({
               <div className="divide-y divide-neutral-100 dark:divide-neutral-800/80 border-t border-neutral-100 dark:border-neutral-800/80">
                 {/* Audio Row */}
                 {mode !== 'post' && (
-                  <button
-                    type="button"
-                    onClick={() => setShowAudioSheet(true)}
-                    className="w-full py-3.5 flex items-center justify-between text-left"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
+                  <div className="py-3.5 flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAudioError('');
+                        setShowAudioSheet(true);
+                      }}
+                      className="flex items-center gap-3 min-w-0 flex-1 text-left"
+                    >
                       <Music2 className="w-5 h-5 text-[#C9A24B] shrink-0" />
                       <div className="min-w-0">
                         <p className="text-sm font-medium">Audio</p>
                         <p className="text-xs text-neutral-500 truncate">{selectedAudio}</p>
                       </div>
-                    </div>
-                    <ChevronRight className="w-4 h-4 text-neutral-400 shrink-0" />
-                  </button>
+                    </button>
+                    {selectedAudioTrackObj && (
+                      <button
+                        type="button"
+                        onClick={() => handleSelectTrack(selectedAudioTrackObj)}
+                        aria-label={
+                          playingTrackId === selectedAudioTrackObj.id
+                            ? 'Pause selected song'
+                            : 'Preview selected song'
+                        }
+                        className="w-8 h-8 rounded-full bg-[#C9A24B]/15 border border-[#C9A24B]/40 text-[#C9A24B] flex items-center justify-center shrink-0 hover:bg-[#C9A24B]/25"
+                      >
+                        {playingTrackId === selectedAudioTrackObj.id ? (
+                          <Pause className="w-3.5 h-3.5 fill-current" />
+                        ) : (
+                          <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                        )}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAudioError('');
+                        setShowAudioSheet(true);
+                      }}
+                      aria-label="Open audio picker"
+                      className="p-1 text-neutral-400 shrink-0"
+                    >
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
+                  </div>
                 )}
 
                 {/* Duration Selector (Story: 5-40s | Reel: 5s-1 min) */}
@@ -1777,6 +1890,17 @@ export function ComposerModal({
                 ))}
               </div>
 
+              {/* Audio error feedback inside sheet */}
+              {audioError && (
+                <div className="mx-4 mb-2 px-3 py-2 rounded-xl bg-red-500/15 border border-red-400/40 text-[11px] text-red-200 flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
+                  <span className="flex-1">{audioError}</span>
+                  <button type="button" onClick={() => setAudioError('')} aria-label="Dismiss audio error">
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
               {/* Track List */}
               <div className="flex-1 overflow-y-auto px-4 divide-y divide-white/5">
                 {filteredTracks.length === 0 ? (
@@ -1790,6 +1914,8 @@ export function ComposerModal({
                     const isSaved = savedAudioIds.has(track.id);
                     const isSelected = selectedAudio.startsWith(track.title);
                     const isPlaying = playingTrackId === track.id;
+                    const isBuiltIn = STARKAR_AUDIO_CATALOG.some((c) => c.id === track.id);
+                    const hasValidUrl = isValidRemoteAudioUrl(track.audioUrl);
                     return (
                       <div key={track.id} className="py-3 flex items-center gap-3">
                         <button
@@ -1800,10 +1926,12 @@ export function ComposerModal({
                           <div
                             className={`relative w-12 h-12 rounded-lg bg-gradient-to-br ${track.coverGradient} flex items-center justify-center shrink-0`}
                           >
-                            {isSelected ? (
+                            {isPlaying ? (
+                              <Pause className="w-5 h-5 text-white fill-white drop-shadow" />
+                            ) : isSelected ? (
                               <Check className="w-5 h-5 text-white drop-shadow" />
                             ) : (
-                              <Play className="w-4 h-4 text-white/90 fill-white/80" />
+                              <Play className="w-4 h-4 text-white/90 fill-white/80 ml-0.5" />
                             )}
                           </div>
                           <div className="min-w-0">
@@ -1817,6 +1945,12 @@ export function ComposerModal({
                               </span>
                               {isPlaying && <span className="text-[#E7C97A] ml-1">Playing</span>}
                             </p>
+                            {!isBuiltIn && !hasValidUrl && (
+                              <p className="text-[10px] text-amber-400 mt-0.5 inline-flex items-center gap-1">
+                                <AlertCircle className="w-3 h-3 shrink-0" />
+                                No MP3 URL saved — preview tone only
+                              </p>
+                            )}
                           </div>
                         </button>
                         <button

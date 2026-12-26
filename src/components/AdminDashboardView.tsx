@@ -383,10 +383,26 @@ export function AdminDashboardView() {
 
   // ─── Audio / Songs Library Controls ─────────────────────────────
   const [audioUploadProgress, setAudioUploadProgress] = useState<number | null>(null);
+  const [audioUploading, setAudioUploading] = useState(false);
+  const [audioFileUploadFailed, setAudioFileUploadFailed] = useState(false);
+  const [r2Configured, setR2Configured] = useState<boolean | null>(null);
   const [localPreviewUrl, setLocalPreviewUrl] = useState('');
   const [localPreviewName, setLocalPreviewName] = useState('');
   const [activePreviewId, setActivePreviewId] = useState<string | null>(null);
   const [audioFormError, setAudioFormError] = useState('');
+  const [editingSongId, setEditingSongId] = useState<string | null>(null);
+  const [editingSongUrl, setEditingSongUrl] = useState('');
+
+  useEffect(() => {
+    fetch('/api/health')
+      .then((res) => res.json())
+      .then((data: { integrations?: { cloudflareR2?: boolean } }) => {
+        if (data?.integrations) {
+          setR2Configured(Boolean(data.integrations.cloudflareR2));
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -402,6 +418,7 @@ export function AdminDashboardView() {
     e.target.value = '';
     if (!file) return;
     setAudioFormError('');
+    setAudioFileUploadFailed(false);
 
     if (file.size > 10 * 1024 * 1024) {
       const msg = 'File 10MB se bada hai, please chhota MP3/M4A clip ya URL use karein.';
@@ -420,6 +437,7 @@ export function AdminDashboardView() {
     setActivePreviewId('__draft__');
 
     try {
+      setAudioUploading(true);
       setAudioUploadProgress(0);
       const downloadUrl = await uploadSongAudioToR2(file, (pct) =>
         setAudioUploadProgress(pct),
@@ -428,14 +446,19 @@ export function AdminDashboardView() {
         throw new Error('Song URL invalid');
       }
       setNewTrackAudioUrl(downloadUrl);
+      setAudioFileUploadFailed(false);
       setAudioUploadProgress(null);
-      showNotice('Audio uploaded! Preview sun kar Publish karein.');
+      setAudioUploading(false);
+      showNotice('Audio uploaded to R2! Preview sun kar Publish karein.');
     } catch (error) {
       console.error('Audio upload error:', error);
       setAudioUploadProgress(null);
+      setAudioUploading(false);
+      setAudioFileUploadFailed(true);
+      setNewTrackAudioUrl('');
       const msg = error instanceof Error ? error.message : 'Audio upload failed.';
       setAudioFormError(msg);
-      showNotice(msg);
+      showNotice('Song upload failed — URL save nahi hua.');
     }
   };
 
@@ -443,10 +466,16 @@ export function AdminDashboardView() {
     e.preventDefault();
     setAudioFormError('');
     if (!newTrackTitle.trim() || !newTrackArtist.trim()) return;
+    if (audioUploading) {
+      setAudioFormError('Please wait until the song finishes uploading.');
+      return;
+    }
 
     const cleanAudioUrl = newTrackAudioUrl.trim();
-    if (cleanAudioUrl && !isValidRemoteAudioUrl(cleanAudioUrl)) {
-      const msg = 'Song URL invalid — sirf direct HTTPS MP3/M4A/WAV URL save ho sakta hai (Base64 ya Blob URL nahi).';
+    if (!cleanAudioUrl || !isValidRemoteAudioUrl(cleanAudioUrl)) {
+      const msg = audioFileUploadFailed
+        ? 'Song file upload fail ho gaya tha (R2 keys missing/error). Pehle R2 configure karein (Settings > Secrets) ya direct HTTPS MP3 URL paste karein.'
+        : 'Song URL invalid — publish karne ke liye direct HTTPS MP3/M4A/WAV URL zaroori hai (Base64 ya Blob URL save nahi hota).';
       setAudioFormError(msg);
       showNotice('Song URL invalid');
       return;
@@ -463,7 +492,7 @@ export function AdminDashboardView() {
       coverGradient: newTrackGradient,
       bpm: 112,
       noteFreq: 240,
-      ...(cleanAudioUrl ? { audioUrl: cleanAudioUrl.slice(0, 2000) } : {}),
+      audioUrl: cleanAudioUrl.slice(0, 2000),
       isActive: true,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -479,10 +508,31 @@ export function AdminDashboardView() {
     }
     setLocalPreviewUrl('');
     setLocalPreviewName('');
+    setAudioFileUploadFailed(false);
     setNewTrackTitle('');
     setNewTrackArtist('');
     setNewTrackAudioUrl('');
     showNotice(`Song "${payload.title}" live in Reels & Stories Audio Picker!`);
+  };
+
+  const handleSaveExistingSongUrl = async (t: CustomAudioTrack) => {
+    const clean = editingSongUrl.trim();
+    if (!isValidRemoteAudioUrl(clean)) {
+      showNotice('Song URL invalid — enter a valid https:// MP3/M4A/WAV link.');
+      return;
+    }
+    await updateDoc(doc(db, 'audio_tracks', t.id), {
+      audioUrl: clean.slice(0, 2000),
+      updatedAt: serverTimestamp(),
+    });
+    invalidateAudioTracksCache();
+    setAudioTracks((prev) =>
+      prev.map((x) => (x.id === t.id ? { ...x, audioUrl: clean.slice(0, 2000) } : x)),
+    );
+    await writeAudit('audio.update', 'audio_track', t.id, `Updated MP3 URL for "${t.title}"`);
+    setEditingSongId(null);
+    setEditingSongUrl('');
+    showNotice(`Updated playable URL for "${t.title}".`);
   };
 
   const handleDeleteAudioTrack = async (t: CustomAudioTrack) => {
@@ -1148,10 +1198,20 @@ export function AdminDashboardView() {
             <select value={newTrackGradient} onChange={(e) => setNewTrackGradient(e.target.value)} className="w-full h-10 px-2 rounded-lg bg-neutral-50 dark:bg-[#18181D] border border-neutral-200 dark:border-neutral-800 text-xs">
               {GRADIENT_PRESETS.map((g) => <option key={g.label} value={g.value}>{g.label} Cover</option>)}
             </select>
+            {r2Configured === false && (
+              <div className="px-3 py-2 rounded-lg bg-amber-500/10 border border-amber-500/35 text-[11px] text-amber-600 dark:text-amber-300 flex items-start gap-2">
+                <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                <span>
+                  Cloudflare R2 keys Settings &gt; Secrets me missing hain. Direct file upload ke liye R2 keys add karein, ya upar direct <strong>https://...mp3</strong> link paste karein.
+                </span>
+              </div>
+            )}
+
             <input
               value={newTrackAudioUrl}
               onChange={(e) => {
                 setNewTrackAudioUrl(e.target.value);
+                setAudioFileUploadFailed(false);
                 setAudioFormError('');
               }}
               placeholder="Direct MP3/Audio URL (https://...)"
@@ -1172,7 +1232,13 @@ export function AdminDashboardView() {
             {/* Before-Upload Song Preview Player */}
             {(newTrackAudioUrl.trim() || localPreviewUrl) && (
               <div className="space-y-1">
-                <p className="text-[11px] font-medium text-neutral-500">Preview Before Publish</p>
+                <p className="text-[11px] font-medium text-neutral-500">
+                  {newTrackAudioUrl.trim() && isValidRemoteAudioUrl(newTrackAudioUrl)
+                    ? 'Preview (Uploaded HTTPS URL Ready)'
+                    : audioFileUploadFailed
+                      ? 'Local Preview Only — Upload Failed (Not Saved)'
+                      : 'Preview Before Publish'}
+                </p>
                 <AdminSongPreviewBar
                   title={newTrackTitle.trim() || localPreviewName || 'Song Preview'}
                   src={newTrackAudioUrl.trim() || localPreviewUrl}
@@ -1196,8 +1262,13 @@ export function AdminDashboardView() {
               <input type="checkbox" checked={newTrackTrending} onChange={(e) => setNewTrackTrending(e.target.checked)} className="accent-[#C9A24B]" />
               Show in Trending tab
             </label>
-            <button type="submit" className="w-full h-10 rounded-lg gold-gradient-bg text-[#09090B] text-xs font-semibold inline-flex items-center justify-center gap-1.5">
-              <Plus className="w-4 h-4" /> Publish Song to App
+            <button
+              type="submit"
+              disabled={audioUploading}
+              className="w-full h-10 rounded-lg gold-gradient-bg text-[#09090B] text-xs font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
+            >
+              <Plus className="w-4 h-4" />
+              {audioUploading ? 'Uploading song…' : 'Publish Song to App'}
             </button>
           </form>
 
@@ -1235,9 +1306,26 @@ export function AdminDashboardView() {
                             {t.artist} · {t.duration} · {t.category}
                           </p>
                           {!hasValidUrl && (
-                            <p className="text-[10px] text-red-500 mt-0.5 inline-flex items-center gap-1">
-                              <AlertCircle className="w-3 h-3" />
-                              {t.audioUrl ? 'Song URL invalid' : 'No direct MP3 URL saved'}
+                            <div className="mt-1 flex flex-wrap items-center gap-2">
+                              <span className="text-[10px] text-red-500 inline-flex items-center gap-1">
+                                <AlertCircle className="w-3 h-3" />
+                                {t.audioUrl ? 'Song URL invalid' : 'No direct MP3 URL saved'}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingSongId(editingSongId === t.id ? null : t.id);
+                                  setEditingSongUrl(t.audioUrl || '');
+                                }}
+                                className="text-[10px] font-semibold text-[#C9A24B] hover:underline"
+                              >
+                                {editingSongId === t.id ? 'Cancel' : 'Fix URL'}
+                              </button>
+                            </div>
+                          )}
+                          {hasValidUrl && (
+                            <p className="text-[10px] text-emerald-600 dark:text-emerald-400 mt-0.5">
+                              Playable HTTPS URL ready
                             </p>
                           )}
                         </div>
@@ -1261,6 +1349,24 @@ export function AdminDashboardView() {
                         </button>
                       </div>
                     </div>
+
+                    {editingSongId === t.id && (
+                      <div className="flex items-center gap-2 pt-1">
+                        <input
+                          value={editingSongUrl}
+                          onChange={(e) => setEditingSongUrl(e.target.value)}
+                          placeholder="Paste direct https://...mp3 URL"
+                          className="flex-1 h-9 px-3 rounded-lg bg-neutral-50 dark:bg-[#18181D] border border-neutral-200 dark:border-neutral-800 text-xs"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => void handleSaveExistingSongUrl(t)}
+                          className="h-9 px-3 rounded-lg gold-gradient-bg text-[#09090B] text-xs font-semibold"
+                        >
+                          Save
+                        </button>
+                      </div>
+                    )}
 
                     {isThisPlaying && hasValidUrl && (
                       <AdminSongPreviewBar

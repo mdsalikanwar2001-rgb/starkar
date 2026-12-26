@@ -144,8 +144,8 @@ export function isValidRemoteAudioUrl(rawUrl?: string): boolean {
 }
 
 /**
- * Single shared HTMLAudioElement across Reels & Stories so scrolling and re-renders
- * never create multiple competing Audio elements or restart playback from 0.
+ * Single shared HTMLAudioElement across Reels, Stories, Composer previews, and Admin previews
+ * so scrolling and re-renders never create competing Audio elements or lose sync.
  */
 export function getSharedAudioElement(): HTMLAudioElement | null {
   if (typeof window === 'undefined') return null;
@@ -153,13 +153,28 @@ export function getSharedAudioElement(): HTMLAudioElement | null {
     sharedAudioEl = new Audio();
     sharedAudioEl.preload = 'auto';
     sharedAudioEl.loop = true;
+    sharedAudioEl.dataset.starkarSrc = '';
   }
   return sharedAudioEl;
 }
 
 /**
+ * Assigns src safely on the single shared Audio element and keeps dataset.starkarSrc in sync.
+ */
+export function setSharedAudioSrc(aud: HTMLAudioElement, url: string, loop: boolean): boolean {
+  aud.loop = loop;
+  aud.preload = 'auto';
+  if (aud.dataset.starkarSrc !== url) {
+    aud.dataset.starkarSrc = url;
+    aud.src = url;
+    return true;
+  }
+  return false;
+}
+
+/**
  * Converts any legacy Base64 data: URL once into a cached in-memory Blob URL
- * and caches Firebase Storage / HTTPS URLs directly without Base64 re-decoding.
+ * and caches HTTPS URLs directly without Base64 re-decoding.
  */
 export function resolvePlayableAudioUrl(rawUrl?: string): string {
   const clean = (rawUrl || '').trim();
@@ -194,7 +209,7 @@ export function resolvePlayableAudioUrl(rawUrl?: string): string {
 }
 
 /**
- * Preloads MP3 / Storage URLs cleanly into the browser cache using a single
+ * Preloads MP3 / R2 URLs cleanly into the browser cache using a single
  * muted preload audio element so upcoming Reels start instantly without stutter.
  */
 export function preloadAudioUrl(rawUrl?: string): void {
@@ -245,69 +260,81 @@ export interface PreviewCallbacks {
 }
 
 export function playTrackPreview(
-  track: Pick<AudioTrackItem, 'noteFreq' | 'audioUrl'>,
+  track: Pick<AudioTrackItem, 'noteFreq' | 'bpm' | 'audioUrl'>,
   callbacks?: PreviewCallbacks,
 ) {
-  stopAudioPreview();
-  const rawUrl = (track.audioUrl || '').trim();
-
-  // If track explicitly provides an audioUrl, validate and play it on the SINGLE shared Audio element.
-  if (rawUrl) {
-    if (/^data:/i.test(rawUrl) && !rawUrl.startsWith('data:audio')) {
-      callbacks?.onError?.('Song URL invalid');
-      return;
-    }
-    if (/^blob:/i.test(rawUrl)) {
-      // Only allow in-memory blob preview for local file selection before upload; otherwise flag invalid.
-      // Caller checks persistence separately before saving to DB.
-    } else if (!/^https?:\/\/.+/i.test(rawUrl)) {
-      callbacks?.onError?.('Song URL invalid');
-      return;
-    }
-
-    const playable = resolvePlayableAudioUrl(rawUrl);
-    const aud = getSharedAudioElement();
-    if (!aud || !playable) {
-      callbacks?.onError?.('Song URL invalid');
-      return;
-    }
-
-    const handleErr = () => {
-      callbacks?.onError?.('Song URL invalid');
-    };
-    previewErrorHandler = handleErr;
-    aud.addEventListener('error', handleErr, { once: true });
-
-    try {
-      aud.loop = false;
-      aud.preload = 'auto';
-      if (aud.src !== playable) {
-        aud.src = playable;
-        aud.load();
-      }
-      aud.currentTime = 0;
-      aud.muted = false;
-      aud.volume = 0.9;
-      void aud
-        .play()
-        .then(() => {
-          callbacks?.onPlaying?.();
-        })
-        .catch((err) => {
-          if (err instanceof DOMException && err.name === 'AbortError') return;
-          callbacks?.onError?.('Song URL invalid');
-        });
-      stopTimer = window.setTimeout(() => stopAudioPreview(), 30000);
-      return;
-    } catch {
-      callbacks?.onError?.('Song URL invalid');
-      return;
-    }
+  if (stopTimer) {
+    window.clearTimeout(stopTimer);
+    stopTimer = null;
+  }
+  if (activeCtx) {
+    activeCtx.close().catch(() => {});
+    activeCtx = null;
   }
 
-  // Built-in STARKAR royalty-free catalog synth track (no external audioUrl)
-  playTonePreview(track.noteFreq || 220);
-  callbacks?.onPlaying?.();
+  const rawUrl = (track.audioUrl || '').trim();
+  const aud = getSharedAudioElement();
+  if (!aud) {
+    callbacks?.onError?.('Audio unavailable in this browser.');
+    return;
+  }
+
+  if (previewErrorHandler) {
+    aud.removeEventListener('error', previewErrorHandler);
+    previewErrorHandler = null;
+  }
+
+  let playable = '';
+  if (rawUrl) {
+    if (/^data:/i.test(rawUrl) && !rawUrl.startsWith('data:audio')) {
+      aud.pause();
+      callbacks?.onError?.('Song URL invalid');
+      return;
+    }
+    if (!/^blob:/i.test(rawUrl) && !/^https?:\/\/.+/i.test(rawUrl)) {
+      aud.pause();
+      callbacks?.onError?.('Song URL invalid');
+      return;
+    }
+    playable = resolvePlayableAudioUrl(rawUrl);
+    if (!playable) {
+      aud.pause();
+      callbacks?.onError?.('Song URL invalid');
+      return;
+    }
+  } else {
+    // Built-in STARKAR royalty-free catalog synth track plays cleanly via the SAME shared Audio element
+    playable = createSynthTrackBlobUrl(track.noteFreq || 220, track.bpm || 110);
+  }
+
+  const handleErr = () => {
+    callbacks?.onError?.('Song URL invalid');
+  };
+  previewErrorHandler = handleErr;
+  aud.addEventListener('error', handleErr, { once: true });
+
+  try {
+    setSharedAudioSrc(aud, playable, !rawUrl);
+    aud.currentTime = 0;
+    aud.muted = false;
+    aud.volume = 0.9;
+    void aud
+      .play()
+      .then(() => {
+        callbacks?.onPlaying?.();
+      })
+      .catch((err) => {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        callbacks?.onError?.(
+          err instanceof DOMException && err.name === 'NotAllowedError'
+            ? 'Tap Play again to enable audio.'
+            : 'Song URL invalid',
+        );
+      });
+    stopTimer = window.setTimeout(() => stopAudioPreview(), 30000);
+  } catch {
+    callbacks?.onError?.('Song URL invalid');
+  }
 }
 
 export function playTonePreview(freq: number) {

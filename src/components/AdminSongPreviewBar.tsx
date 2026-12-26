@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { AlertCircle, Pause, Play, Volume2, VolumeX } from 'lucide-react';
-import { getSharedAudioElement } from '../lib/audioCatalog';
+import { getSharedAudioElement, setSharedAudioSrc } from '../lib/audioCatalog';
 
 function formatAudioTime(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
@@ -82,11 +82,9 @@ export function AdminSongPreviewBar({
     aud.addEventListener('error', handleError);
 
     try {
-      aud.loop = false;
-      aud.preload = 'auto';
-      if (aud.src !== cleanSrc) {
-        aud.src = cleanSrc;
-        aud.load();
+      const changed = setSharedAudioSrc(aud, cleanSrc, false);
+      if (changed) {
+        aud.currentTime = 0;
       }
       aud.muted = muted;
       aud.volume = volume;

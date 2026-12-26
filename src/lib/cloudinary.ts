@@ -109,11 +109,21 @@ function readVideoMeta(file: File): Promise<{ width: number; height: number; dur
     v.preload = 'metadata';
     v.muted = true;
     v.playsInline = true;
+    let settled = false;
     const cleanup = () => {
+      window.clearTimeout(timer);
       URL.revokeObjectURL(url);
       v.remove();
     };
+    const timer = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve({ width: 0, height: 0, duration: 0 });
+    }, 4500);
     v.onloadedmetadata = () => {
+      if (settled) return;
+      settled = true;
       const info = {
         width: v.videoWidth || 0,
         height: v.videoHeight || 0,
@@ -123,6 +133,8 @@ function readVideoMeta(file: File): Promise<{ width: number; height: number; dur
       resolve(info);
     };
     v.onerror = () => {
+      if (settled) return;
+      settled = true;
       cleanup();
       reject(new Error('Could not read video file metadata.'));
     };
@@ -145,21 +157,32 @@ function fitWithin720p(w: number, h: number): { width: number; height: number } 
 }
 
 /**
- * Compresses video strictly to max 720p and max 10MB per Reel before uploading to Cloudinary.
+ * Compresses video strictly to max 720p and max 10MB per Reel before uploading.
  */
 export async function compressVideoMax720p10MB(
   file: File,
   onStatus?: (msg: string) => void,
 ): Promise<Blob> {
-  if (!file.type.startsWith('video/') && !/\.(mp4|mov|webm|m4v|mkv|avi)$/i.test(file.name)) {
+  if (!file.type.startsWith('video/') && !/\.(mp4|mov|webm|m4v|mkv|avi|3gp)$/i.test(file.name)) {
     throw new Error('Please choose a valid video file (MP4, MOV, WebM).');
   }
 
   onStatus?.('Checking video size & resolution…');
-  const meta = await readVideoMeta(file);
+  let meta = { width: 0, height: 0, duration: 0 };
+  try {
+    meta = await readVideoMeta(file);
+  } catch {
+    // Allow direct upload if metadata reading fails on a <= 10MB video
+    if (file.size <= MAX_VIDEO_BYTES) {
+      return file;
+    }
+    throw new Error('Video is larger than 10MB and could not be compressed in this browser. Please select a clip under 10MB.');
+  }
+
   const fitted = fitWithin720p(meta.width, meta.height);
   const alreadyUnderLimit =
-    file.size <= MAX_VIDEO_BYTES && meta.width <= fitted.width && meta.height <= fitted.height;
+    file.size <= MAX_VIDEO_BYTES &&
+    (meta.width === 0 || (meta.width <= fitted.width && meta.height <= fitted.height));
 
   if (alreadyUnderLimit) {
     return file;
