@@ -1,15 +1,18 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Ban,
+  Check,
+  Edit2,
   Eye,
   EyeOff,
   Film,
+  Forward,
   Image as ImageIcon,
   KeyRound,
   Languages,
-  Loader2,
   Lock,
+  MoreHorizontal,
   Palette,
   Play,
   Plus,
@@ -18,11 +21,13 @@ import {
   ShieldCheck,
   Trash2,
   Unlock,
+  UserX,
   Users,
   X,
 } from 'lucide-react';
 import {
   addDoc,
+  arrayUnion,
   collection,
   deleteDoc,
   doc,
@@ -39,9 +44,10 @@ import {
 import { useAuth } from '../contexts/AuthContext';
 import { decryptLockMessage, encryptLockMessage, hashLockPin } from '../lib/crypto';
 import { OperationType, db, handleFirestoreError } from '../lib/firebase';
-import { formatRelativeTime } from '../lib/media';
+import { formatRelativeTime, isVideoMedia } from '../lib/media';
 import type { ChatMessage, Conversation, CustomChatTheme, PublicProfile } from '../lib/types';
 import { Avatar } from './BrandMark';
+import { FullscreenMediaModal, type FullscreenLookup } from './FullscreenMediaModal';
 
 interface MessagesViewProps {
   preselectUid?: string | null;
@@ -154,13 +160,15 @@ export function MessagesView({ preselectUid, preselectName, onClearPreselect }: 
   const [decryptedMap, setDecryptedMap] = useState<Record<string, string>>({});
   const [msgText, setMsgText] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
+  const [inboxFilter, setInboxFilter] = useState<'all' | 'direct' | 'group'>('all');
 
   // Lock Chat PIN state (held in memory only, never persisted in plaintext)
   const [unlockPin, setUnlockPin] = useState('');
   const [unlockedConvIds, setUnlockedConvIds] = useState<Record<string, string>>({});
 
-  // Feature #11: Custom Chat Theme picker + dynamic catalog themes
+  // Feature #11: Custom Chat Theme picker + 3-Dot DM Header Menu
   const [showThemePicker, setShowThemePicker] = useState(false);
+  const [showChatMenu, setShowChatMenu] = useState(false);
   const [customThemes, setCustomThemes] = useState<CustomChatTheme[]>([]);
 
   // Feature #16: Hidden Chat Vault state
@@ -170,18 +178,24 @@ export function MessagesView({ preselectUid, preselectName, onClearPreselect }: 
   const [vaultPinInput, setVaultPinInput] = useState('');
   const [vaultPinError, setVaultPinError] = useState('');
 
-  // Feature #20: AI Chat Translate state
+  // Feature #20: AI Chat Translate + Hold Message Action Sheet + Edit + Forward + Fullscreen Player
   const [translateTarget, setTranslateTarget] = useState<string>('hi');
   const [translatingIds, setTranslatingIds] = useState<Record<string, boolean>>({});
   const [translatedMap, setTranslatedMap] = useState<
     Record<string, { text: string; detectedLanguage: string; lang: string }>
   >({});
+  const [actionMsg, setActionMsg] = useState<ChatMessage | null>(null);
+  const [editingMsg, setEditingMsg] = useState<{ id: string; text: string } | null>(null);
+  const [forwardMsg, setForwardMsg] = useState<ChatMessage | null>(null);
+  const [fullscreenLookup, setFullscreenLookup] = useState<FullscreenLookup | null>(null);
+  const holdTimerRef = useRef<number | null>(null);
+  const holdTriggeredRef = useRef(false);
 
   const [showNewModal, setShowNewModal] = useState(false);
   const [directory, setDirectory] = useState<PublicProfile[]>([]);
   const [profilesMap, setProfilesMap] = useState<Record<string, PublicProfile>>({});
-  const fetchedUidsRef = React.useRef<Set<string>>(new Set());
-  const creatingDirectRef = React.useRef<Set<string>>(new Set());
+  const fetchedUidsRef = useRef<Set<string>>(new Set());
+  const creatingDirectRef = useRef<Set<string>>(new Set());
   const [newTitle, setNewTitle] = useState('');
   const [newIsGroup, setNewIsGroup] = useState(false);
   const [newIsLocked, setNewIsLocked] = useState(false);
@@ -342,6 +356,9 @@ export function MessagesView({ preselectUid, preselectName, onClearPreselect }: 
     }
     setTranslatedMap({});
     setShowThemePicker(false);
+    setShowChatMenu(false);
+    setActionMsg(null);
+    setEditingMsg(null);
     const q = query(
       collection(db, 'conversations', activeConvId, 'messages'),
       orderBy('createdAt', 'asc'),
@@ -501,6 +518,78 @@ export function MessagesView({ preselectUid, preselectName, onClearPreselect }: 
       showToast('Deleted for everyone');
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `conversations/${activeConv.id}/messages/${msg.id}`);
+    }
+  };
+
+  // Delete for You (hides message only for current user)
+  const handleDeleteForYou = async (msg: ChatMessage) => {
+    if (!activeConv || !profile) return;
+    try {
+      await updateDoc(doc(db, 'conversations', activeConv.id, 'messages', msg.id), {
+        hiddenForIds: arrayUnion(profile.uid),
+      });
+      showToast('Message deleted for you');
+    } catch {
+      showToast('Unable to hide message.');
+    }
+  };
+
+  // Edit Message (sender only)
+  const handleSaveEditedMessage = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeConv || !editingMsg || !profile) return;
+    const clean = editingMsg.text.trim().slice(0, 2000);
+    if (!clean) return;
+    try {
+      await updateDoc(doc(db, 'conversations', activeConv.id, 'messages', editingMsg.id), {
+        text: clean,
+        isEdited: true,
+      });
+      const isLatest = messages[messages.length - 1]?.id === editingMsg.id;
+      if (isLatest) {
+        await updateDoc(doc(db, 'conversations', activeConv.id), {
+          lastMessagePreview: clean.slice(0, 120),
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+      setEditingMsg(null);
+      showToast('Message updated');
+    } catch {
+      showToast('Unable to edit message.');
+    }
+  };
+
+  // Forward Message to another DM or Group
+  const handleForwardToConversation = async (targetConv: Conversation, msg: ChatMessage) => {
+    if (!profile) return;
+    const sourceText = msg.isEncrypted
+      ? decryptedMap[msg.id] || msg.text || 'Forwarded message'
+      : msg.text || '';
+    try {
+      await addDoc(collection(db, 'conversations', targetConv.id, 'messages'), {
+        senderId: profile.uid,
+        senderName: profile.displayName,
+        text: sourceText ? `Forwarded: ${sourceText}`.slice(0, 2000) : 'Forwarded media',
+        isEncrypted: false,
+        messageType: 'text',
+        isDeleted: false,
+        ...(msg.sharedKind ? { sharedKind: msg.sharedKind } : {}),
+        ...(msg.sharedEntityId ? { sharedEntityId: msg.sharedEntityId } : {}),
+        ...(msg.sharedAuthorUsername ? { sharedAuthorUsername: msg.sharedAuthorUsername } : {}),
+        ...(msg.sharedCaption ? { sharedCaption: msg.sharedCaption } : {}),
+        ...(msg.sharedMediaUrl ? { sharedMediaUrl: msg.sharedMediaUrl } : {}),
+        ...(msg.sharedMediaType ? { sharedMediaType: msg.sharedMediaType } : {}),
+        createdAt: serverTimestamp(),
+      });
+      await updateDoc(doc(db, 'conversations', targetConv.id), {
+        lastMessagePreview: (sourceText || `Forwarded ${msg.sharedKind || 'message'}`).slice(0, 120),
+        lastMessageSenderId: profile.uid,
+        updatedAt: serverTimestamp(),
+      });
+      setForwardMsg(null);
+      showToast(`Forwarded to ${getOtherUser(targetConv)?.displayName || targetConv.title || 'chat'}`);
+    } catch {
+      showToast('Unable to forward message.');
     }
   };
 
@@ -684,10 +773,16 @@ export function MessagesView({ preselectUid, preselectName, onClearPreselect }: 
   const visibleConversations = conversations.filter((c) => {
     if (!profile || !Array.isArray(c.participantIds) || !c.participantIds.includes(profile.uid)) return false;
     const matchesVault = showHiddenVault ? Boolean(c.isHidden) : !c.isHidden;
+    const matchesType =
+      inboxFilter === 'all'
+        ? c.type === 'direct' || c.type === 'group'
+        : inboxFilter === 'direct'
+          ? c.type === 'direct'
+          : c.type === 'group';
     const other = getOtherUser(c);
     const label = `${c.title || ''} ${other?.displayName || ''} ${other?.username || ''}`.toLowerCase();
     const matchesSearch = !searchTerm.trim() || label.includes(searchTerm.toLowerCase());
-    return matchesVault && matchesSearch;
+    return matchesVault && matchesType && matchesSearch;
   });
 
   return (
@@ -761,6 +856,27 @@ export function MessagesView({ preselectUid, preselectName, onClearPreselect }: 
                 placeholder={showHiddenVault ? 'Search hidden chats...' : 'Search chats...'}
                 className="w-full h-9 pl-8 pr-3 rounded-lg bg-neutral-50 dark:bg-[#18181D] border border-neutral-200 dark:border-neutral-800 text-xs focus:outline-none focus:border-[#C9A24B]"
               />
+            </div>
+
+            {/* Strictly User-to-User Messages & Groups Filter (No Posts/Reels feed here) */}
+            <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-neutral-100 dark:bg-[#18181D] text-[11px] font-medium">
+              {([
+                { id: 'all', label: 'All' },
+                { id: 'direct', label: 'Messages' },
+                { id: 'group', label: 'Groups' },
+              ] as const).map((tab) => (
+                <button
+                  key={tab.id}
+                  onClick={() => setInboxFilter(tab.id)}
+                  className={`py-1.5 rounded-md transition-colors ${
+                    inboxFilter === tab.id
+                      ? 'bg-white dark:bg-[#23232A] text-neutral-900 dark:text-[#E7C97A] shadow-sm font-semibold'
+                      : 'text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-200'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
             </div>
           </div>
 
@@ -932,23 +1048,12 @@ export function MessagesView({ preselectUid, preselectName, onClearPreselect }: 
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">
-                  {/* Feature #20: Translate target language selector */}
-                  <select
-                    value={translateTarget}
-                    onChange={(e) => setTranslateTarget(e.target.value)}
-                    title="Translate target language"
-                    className="hidden sm:block h-8 px-2 rounded-lg bg-neutral-100 dark:bg-[#18181D] border border-neutral-200 dark:border-neutral-800 text-[11px] focus:outline-none focus:border-[#C9A24B]"
-                  >
-                    {TRANSLATE_LANGS.map((l) => (
-                      <option key={l.code} value={l.code}>
-                        {l.label}
-                      </option>
-                    ))}
-                  </select>
-
                   {/* Feature #11: Custom Chat Theme Picker */}
                   <button
-                    onClick={() => setShowThemePicker((v) => !v)}
+                    onClick={() => {
+                      setShowChatMenu(false);
+                      setShowThemePicker((v) => !v);
+                    }}
                     className="p-2 rounded-lg border border-neutral-200 dark:border-neutral-800 hover:border-[#C9A24B] transition-colors"
                     title="Custom chat theme"
                   >
@@ -958,33 +1063,79 @@ export function MessagesView({ preselectUid, preselectName, onClearPreselect }: 
                     />
                   </button>
 
-                  {/* Feature #16: Hide / Unhide Chat Lock */}
+                  {/* 3-Dot Menu inside every DM (Contains Hide Chat, Translate Language, Re-lock) */}
                   <button
-                    onClick={handleToggleHideChat}
-                    className={`p-2 rounded-lg border transition-colors ${
-                      activeConv.isHidden
-                        ? 'border-[#C9A24B] text-[#C9A24B]'
-                        : 'border-neutral-200 dark:border-neutral-800 text-neutral-500 hover:text-[#C9A24B]'
-                    }`}
-                    title={activeConv.isHidden ? 'Unhide chat (return to inbox)' : 'Hide chat in PIN Vault'}
+                    onClick={() => {
+                      setShowThemePicker(false);
+                      setShowChatMenu((v) => !v);
+                    }}
+                    aria-label="Conversation options"
+                    title="Chat Options"
+                    className="p-2 rounded-lg border border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:border-[#C9A24B] transition-colors"
                   >
-                    {activeConv.isHidden ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                    <MoreHorizontal className="w-4 h-4" />
                   </button>
+                </div>
 
-                  {activeConv.isLocked && unlockedConvIds[activeConv.id] && (
+                {/* 3-Dot DM Menu Popover */}
+                {showChatMenu && (
+                  <div className="absolute right-4 top-14 z-30 w-60 rounded-xl bg-white dark:bg-[#16161B] border border-neutral-200 dark:border-neutral-800 shadow-xl p-2 space-y-1">
                     <button
                       onClick={() => {
-                        const next = { ...unlockedConvIds };
-                        delete next[activeConv.id];
-                        setUnlockedConvIds(next);
+                        setShowChatMenu(false);
+                        void handleToggleHideChat();
                       }}
-                      className="px-2.5 py-1.5 rounded-lg border border-neutral-300 dark:border-neutral-700 text-xs inline-flex items-center gap-1 hover:border-[#C9A24B]"
+                      className="w-full px-3 py-2.5 rounded-lg text-left text-xs font-medium hover:bg-neutral-100 dark:hover:bg-[#1F1F26] flex items-center gap-2.5"
                     >
-                      <Lock className="w-3 h-3" />
-                      <span className="hidden sm:inline">Re-lock</span>
+                      {activeConv.isHidden ? (
+                        <><Eye className="w-4 h-4 text-[#C9A24B]" /><span>Unhide Chat (Restore)</span></>
+                      ) : (
+                        <><EyeOff className="w-4 h-4 text-[#C9A24B]" /><span>Hide Chat</span></>
+                      )}
                     </button>
-                  )}
-                </div>
+
+                    <button
+                      onClick={() => {
+                        setShowChatMenu(false);
+                        setShowThemePicker(true);
+                      }}
+                      className="w-full px-3 py-2.5 rounded-lg text-left text-xs font-medium hover:bg-neutral-100 dark:hover:bg-[#1F1F26] flex items-center gap-2.5"
+                    >
+                      <Palette className="w-4 h-4 text-[#C9A24B]" />
+                      <span>Chat Color Theme</span>
+                    </button>
+
+                    {activeConv.isLocked && unlockedConvIds[activeConv.id] && (
+                      <button
+                        onClick={() => {
+                          setShowChatMenu(false);
+                          const next = { ...unlockedConvIds };
+                          delete next[activeConv.id];
+                          setUnlockedConvIds(next);
+                        }}
+                        className="w-full px-3 py-2.5 rounded-lg text-left text-xs font-medium hover:bg-neutral-100 dark:hover:bg-[#1F1F26] flex items-center gap-2.5"
+                      >
+                        <Lock className="w-4 h-4 text-[#C9A24B]" />
+                        <span>Re-lock Conversation</span>
+                      </button>
+                    )}
+
+                    <div className="px-3 py-2 border-t border-neutral-100 dark:border-neutral-800 space-y-1">
+                      <span className="text-[10px] uppercase tracking-wider text-neutral-500">Default Translate Language</span>
+                      <select
+                        value={translateTarget}
+                        onChange={(e) => setTranslateTarget(e.target.value)}
+                        className="w-full h-8 px-2 rounded-lg bg-neutral-100 dark:bg-[#18181D] border border-neutral-200 dark:border-neutral-800 text-[11px] focus:outline-none focus:border-[#C9A24B]"
+                      >
+                        {TRANSLATE_LANGS.map((l) => (
+                          <option key={l.code} value={l.code}>
+                            {l.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                )}
 
                 {/* Theme Swatch Popover */}
                 {showThemePicker && (
@@ -1061,179 +1212,235 @@ export function MessagesView({ preselectUid, preselectName, onClearPreselect }: 
               ) : (
                 <>
                   <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3">
-                    {messages.length === 0 ? (
+                    {messages.filter((m) => !(profile && m.hiddenForIds?.includes(profile.uid))).length === 0 ? (
                       <p className="text-xs text-neutral-500 text-center py-12">Send the first message.</p>
                     ) : (
-                      messages.map((m) => {
-                        const mine = m.senderId === profile?.uid;
-                        const content = m.isDeleted
-                          ? 'This message was deleted'
-                          : m.isEncrypted
-                            ? decryptedMap[m.id] || 'Decrypting...'
-                            : m.text || '';
-                        const tr = translatedMap[m.id];
-                        const isTranslating = Boolean(translatingIds[m.id]);
+                      messages
+                        .filter((m) => !(profile && m.hiddenForIds?.includes(profile.uid)))
+                        .map((m) => {
+                          const mine = m.senderId === profile?.uid;
+                          const content = m.isDeleted
+                            ? 'This message was deleted'
+                            : m.isEncrypted
+                              ? decryptedMap[m.id] || 'Decrypting...'
+                              : m.text || '';
+                          const tr = translatedMap[m.id];
+                          const sharedIsVideo = isVideoMedia(m.sharedMediaUrl, m.sharedMediaType);
 
-                        return (
-                          <div key={m.id} className={`flex flex-col ${mine ? 'items-end' : 'items-start'}`}>
-                            <div
-                              style={
-                                mine && !m.isDeleted && activeTheme.isCustom
-                                  ? {
-                                      backgroundColor: activeTheme.bubbleBgHex,
-                                      color: activeTheme.bubbleTextHex,
-                                    }
-                                  : undefined
-                              }
-                              className={`group max-w-[82%] sm:max-w-[76%] rounded-2xl px-4 py-2.5 text-sm ${
-                                m.isDeleted
-                                  ? 'bg-neutral-100/80 dark:bg-[#19191F] text-neutral-400 italic border border-dashed border-neutral-300 dark:border-neutral-700'
-                                  : mine
-                                    ? `${activeTheme.mineBubble} rounded-br-sm`
-                                    : 'bg-neutral-100 dark:bg-[#1A1A20] text-neutral-900 dark:text-neutral-100 rounded-bl-sm'
-                              }`}
-                            >
-                              {!mine && !m.isDeleted && (
-                                <p className="text-[10px] font-semibold opacity-70 mb-0.5">{m.senderName}</p>
-                              )}
+                          const cancelHold = () => {
+                            if (holdTimerRef.current) {
+                              window.clearTimeout(holdTimerRef.current);
+                              holdTimerRef.current = null;
+                            }
+                          };
 
-                              {/* Rich Shared Reel / Post Cover Preview Card */}
-                              {!m.isDeleted && (m.sharedMediaUrl || m.sharedKind) && (
-                                <div className="mb-2 rounded-xl overflow-hidden bg-black/85 text-white border border-white/15 w-[220px] sm:w-[240px]">
-                                  {m.sharedMediaUrl ? (
-                                    <div className="relative aspect-[4/3] bg-black">
-                                      <img
-                                        src={m.sharedMediaUrl}
-                                        alt={m.sharedCaption || 'Shared media'}
-                                        referrerPolicy="no-referrer"
-                                        className="w-full h-full object-cover"
-                                      />
-                                      <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-black/20" />
-                                      <span className="absolute top-2 left-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/65 text-[10px] font-semibold">
-                                        {m.sharedKind === 'reel' ? (
-                                          <><Film className="w-3 h-3 text-[#E7C97A]" /> Reel</>
+                          return (
+                            <div key={m.id} className={`flex flex-col ${mine ? 'items-end' : 'items-start'}`}>
+                              <div
+                                onPointerDown={() => {
+                                  if (m.isDeleted) return;
+                                  holdTriggeredRef.current = false;
+                                  cancelHold();
+                                  holdTimerRef.current = window.setTimeout(() => {
+                                    holdTriggeredRef.current = true;
+                                    setActionMsg(m);
+                                  }, 420);
+                                }}
+                                onPointerUp={cancelHold}
+                                onPointerLeave={cancelHold}
+                                onPointerCancel={cancelHold}
+                                onPointerMove={cancelHold}
+                                onContextMenu={(e) => {
+                                  if (m.isDeleted) return;
+                                  e.preventDefault();
+                                  setActionMsg(m);
+                                }}
+                                style={
+                                  mine && !m.isDeleted && activeTheme.isCustom
+                                    ? {
+                                        backgroundColor: activeTheme.bubbleBgHex,
+                                        color: activeTheme.bubbleTextHex,
+                                      }
+                                    : undefined
+                                }
+                                title={m.isDeleted ? undefined : 'Hold message for actions (Delete, Edit, Translate, Forward)'}
+                                className={`group max-w-[82%] sm:max-w-[76%] rounded-2xl px-4 py-2.5 text-sm select-none ${
+                                  m.isDeleted
+                                    ? 'bg-neutral-100/80 dark:bg-[#19191F] text-neutral-400 italic border border-dashed border-neutral-300 dark:border-neutral-700'
+                                    : mine
+                                      ? `${activeTheme.mineBubble} rounded-br-sm cursor-pointer`
+                                      : 'bg-neutral-100 dark:bg-[#1A1A20] text-neutral-900 dark:text-neutral-100 rounded-bl-sm cursor-pointer'
+                                }`}
+                              >
+                                {!mine && !m.isDeleted && (
+                                  <p className="text-[10px] font-semibold opacity-70 mb-0.5">{m.senderName}</p>
+                                )}
+
+                                {/* Clickable Shared Reel / Post Preview Card -> Opens Fullscreen Player */}
+                                {!m.isDeleted && (m.sharedMediaUrl || m.sharedKind) && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      if (holdTriggeredRef.current) return;
+                                      setFullscreenLookup({
+                                        kind: m.sharedKind || 'reel',
+                                        entityId: m.sharedEntityId || '',
+                                        fallbackMediaUrl: m.sharedMediaUrl,
+                                        fallbackMediaType: sharedIsVideo ? 'video' : 'image',
+                                        fallbackAuthorUsername: m.sharedAuthorUsername,
+                                        fallbackCaption: m.sharedCaption,
+                                      });
+                                    }}
+                                    className="mb-2 block text-left rounded-xl overflow-hidden bg-black/85 text-white border border-white/15 w-[220px] sm:w-[240px] hover:border-[#C9A24B] transition-colors"
+                                  >
+                                    {m.sharedMediaUrl ? (
+                                      <div className="relative aspect-[4/3] bg-black">
+                                        {sharedIsVideo ? (
+                                          <video
+                                            src={m.sharedMediaUrl}
+                                            muted
+                                            playsInline
+                                            preload="metadata"
+                                            className="w-full h-full object-cover"
+                                          />
                                         ) : (
-                                          <><ImageIcon className="w-3 h-3 text-[#E7C97A]" /> Post</>
+                                          <img
+                                            src={m.sharedMediaUrl}
+                                            alt={m.sharedCaption || 'Shared media'}
+                                            referrerPolicy="no-referrer"
+                                            className="w-full h-full object-cover"
+                                          />
                                         )}
-                                      </span>
-                                      {m.sharedKind === 'reel' && (
-                                        <span className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                                          <span className="w-10 h-10 rounded-full bg-black/60 border border-white/40 flex items-center justify-center">
-                                            <Play className="w-4 h-4 fill-white text-white ml-0.5" />
-                                          </span>
+                                        <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-black/20" />
+                                        <span className="absolute top-2 left-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/65 text-[10px] font-semibold">
+                                          {m.sharedKind === 'reel' ? (
+                                            <><Film className="w-3 h-3 text-[#E7C97A]" /> Reel</>
+                                          ) : (
+                                            <><ImageIcon className="w-3 h-3 text-[#E7C97A]" /> Post</>
+                                          )}
                                         </span>
+                                        {(m.sharedKind === 'reel' || sharedIsVideo) && (
+                                          <span className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                                            <span className="w-10 h-10 rounded-full bg-black/60 border border-white/40 flex items-center justify-center">
+                                              <Play className="w-4 h-4 fill-white text-white ml-0.5" />
+                                            </span>
+                                          </span>
+                                        )}
+                                      </div>
+                                    ) : (
+                                      <div className="px-3 py-2.5 bg-white/5 flex items-center gap-2 text-[11px] font-semibold text-[#E7C97A]">
+                                        {m.sharedKind === 'reel' ? <Film className="w-4 h-4" /> : <ImageIcon className="w-4 h-4" />}
+                                        <span>Tap to view {m.sharedKind === 'reel' ? 'Reel' : 'Post'}</span>
+                                      </div>
+                                    )}
+                                    <div className="px-3 py-2 space-y-0.5">
+                                      {m.sharedAuthorUsername && (
+                                        <p className="text-[11px] font-semibold text-[#E7C97A]">@{m.sharedAuthorUsername}</p>
+                                      )}
+                                      {m.sharedCaption && (
+                                        <p className="text-[11px] text-neutral-200 line-clamp-2 leading-snug">{m.sharedCaption}</p>
                                       )}
                                     </div>
-                                  ) : (
-                                    <div className="px-3 py-2.5 bg-white/5 flex items-center gap-2 text-[11px] font-semibold text-[#E7C97A]">
-                                      {m.sharedKind === 'reel' ? <Film className="w-4 h-4" /> : <ImageIcon className="w-4 h-4" />}
-                                      <span>Shared {m.sharedKind === 'reel' ? 'Reel' : 'Post'}</span>
-                                    </div>
-                                  )}
-                                  <div className="px-3 py-2 space-y-0.5">
-                                    {m.sharedAuthorUsername && (
-                                      <p className="text-[11px] font-semibold text-[#E7C97A]">@{m.sharedAuthorUsername}</p>
-                                    )}
-                                    {m.sharedCaption && (
-                                      <p className="text-[11px] text-neutral-200 line-clamp-2 leading-snug">{m.sharedCaption}</p>
-                                    )}
+                                  </button>
+                                )}
+
+                                <p className="break-words leading-relaxed flex items-center gap-1.5">
+                                  {m.isDeleted && <Ban className="w-3.5 h-3.5 shrink-0" />}
+                                  <span>{content}</span>
+                                </p>
+
+                                {/* Inline Translated Output (#20) */}
+                                {tr?.text && !m.isDeleted && (
+                                  <div className="mt-2 pt-2 border-t border-black/10 dark:border-white/15 text-xs opacity-95 space-y-0.5">
+                                    <p className="text-[10px] uppercase tracking-wider opacity-65">
+                                      {tr.detectedLanguage ? `${tr.detectedLanguage} → ` : ''}
+                                      {TRANSLATE_LANGS.find((l) => l.code === tr.lang)?.label || tr.lang}
+                                    </p>
+                                    <p className="leading-relaxed">{tr.text}</p>
                                   </div>
-                                </div>
-                              )}
+                                )}
+                              </div>
 
-                              <p className="break-words leading-relaxed flex items-center gap-1.5">
-                                {m.isDeleted && <Ban className="w-3.5 h-3.5 shrink-0" />}
-                                <span>{content}</span>
-                              </p>
-
-                              {/* Inline Translated Output (#20) */}
-                              {tr?.text && !m.isDeleted && (
-                                <div className="mt-2 pt-2 border-t border-black/10 dark:border-white/15 text-xs opacity-95 space-y-0.5">
-                                  <p className="text-[10px] uppercase tracking-wider opacity-65">
-                                    {tr.detectedLanguage ? `${tr.detectedLanguage} → ` : ''}
-                                    {TRANSLATE_LANGS.find((l) => l.code === tr.lang)?.label || tr.lang}
-                                  </p>
-                                  <p className="leading-relaxed">{tr.text}</p>
-                                </div>
-                              )}
+                              <div className="flex items-center gap-2 mt-1 px-1 text-[10px] text-neutral-500">
+                                <span>{formatRelativeTime(m.createdAt)}</span>
+                                {m.isEdited && !m.isDeleted && <span>· Edited</span>}
+                                {m.isEncrypted && !m.isDeleted && <span>· Encrypted</span>}
+                                {mine && m.isDeleted && (
+                                  <button
+                                    onClick={() => handlePermanentDeleteMsg(m.id)}
+                                    className="hover:text-red-500"
+                                    title="Remove permanently"
+                                  >
+                                    Remove
+                                  </button>
+                                )}
+                              </div>
                             </div>
-
-                            <div className="flex items-center gap-2.5 mt-1 px-1 text-[10px] text-neutral-500">
-                              <span>{formatRelativeTime(m.createdAt)}</span>
-                              {m.isEncrypted && !m.isDeleted && <span>· Encrypted</span>}
-
-                              {/* Feature #20: Translate button for non-deleted incoming/readable messages */}
-                              {!m.isDeleted && !mine && content && (
-                                <button
-                                  onClick={() => handleTranslateMsg(m.id, content)}
-                                  disabled={isTranslating}
-                                  className="inline-flex items-center gap-1 hover:text-[#C9A24B] disabled:opacity-50"
-                                  title="Translate message"
-                                >
-                                  {isTranslating ? (
-                                    <Loader2 className="w-3 h-3 animate-spin" />
-                                  ) : (
-                                    <Languages className="w-3 h-3" />
-                                  )}
-                                  <span>{tr ? 'Re-translate' : `Translate (${translateTarget.toUpperCase()})`}</span>
-                                </button>
-                              )}
-
-                              {/* Feature #14: Delete for Everyone */}
-                              {mine && !m.isDeleted && (
-                                <button
-                                  onClick={() => handleDeleteForEveryone(m)}
-                                  className="inline-flex items-center gap-1 hover:text-red-500"
-                                  title="Delete for everyone"
-                                >
-                                  <Trash2 className="w-3 h-3" />
-                                  <span>Delete for all</span>
-                                </button>
-                              )}
-                              {mine && m.isDeleted && (
-                                <button
-                                  onClick={() => handlePermanentDeleteMsg(m.id)}
-                                  className="hover:text-red-500"
-                                  title="Remove permanently"
-                                >
-                                  Remove
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })
+                          );
+                        })
                     )}
                   </div>
 
                   {notice && <p className="px-5 pb-2 text-xs text-red-500">{notice}</p>}
 
-                  <form
-                    onSubmit={handleSendMessage}
-                    className="p-3 sm:p-4 border-t border-neutral-200 dark:border-neutral-800 flex items-center gap-2 bg-white/80 dark:bg-[#111114]"
-                  >
-                    <input
-                      value={msgText}
-                      onChange={(e) => setMsgText(e.target.value)}
-                      maxLength={2000}
-                      placeholder={activeConv.isLocked ? 'Write an encrypted message...' : 'Write a message...'}
-                      className="flex-1 h-11 px-4 rounded-xl bg-neutral-50 dark:bg-[#18181D] border border-neutral-200 dark:border-neutral-800 text-sm focus:outline-none focus:border-[#C9A24B]"
-                    />
-                    <button
-                      type="submit"
-                      style={
-                        activeTheme.isCustom
-                          ? {
-                              backgroundColor: activeTheme.bubbleBgHex,
-                              color: activeTheme.bubbleTextHex,
-                            }
-                          : undefined
-                      }
-                      className={`h-11 px-5 rounded-xl flex items-center justify-center transition-colors ${activeTheme.sendBtn}`}
+                  {editingMsg ? (
+                    <form
+                      onSubmit={handleSaveEditedMessage}
+                      className="p-3 sm:p-4 border-t border-[#C9A24B]/40 bg-[#C9A24B]/10 space-y-2"
                     >
-                      <Send className="w-4 h-4" />
-                    </button>
-                  </form>
+                      <div className="flex items-center justify-between text-[11px] text-[#C9A24B] font-semibold">
+                        <span className="inline-flex items-center gap-1">
+                          <Edit2 className="w-3 h-3" /> Editing message
+                        </span>
+                        <button type="button" onClick={() => setEditingMsg(null)} className="text-neutral-500 hover:text-neutral-900 dark:hover:text-white">
+                          Cancel
+                        </button>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <input
+                          value={editingMsg.text}
+                          onChange={(e) => setEditingMsg((cur) => (cur ? { ...cur, text: e.target.value } : cur))}
+                          maxLength={2000}
+                          autoFocus
+                          className="flex-1 h-11 px-4 rounded-xl bg-white dark:bg-[#18181D] border border-[#C9A24B] text-sm focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          className="h-11 px-4 rounded-xl gold-gradient-bg text-[#09090B] text-xs font-semibold inline-flex items-center gap-1"
+                        >
+                          <Check className="w-4 h-4" /> Save
+                        </button>
+                      </div>
+                    </form>
+                  ) : (
+                    <form
+                      onSubmit={handleSendMessage}
+                      className="p-3 sm:p-4 border-t border-neutral-200 dark:border-neutral-800 flex items-center gap-2 bg-white/80 dark:bg-[#111114]"
+                    >
+                      <input
+                        value={msgText}
+                        onChange={(e) => setMsgText(e.target.value)}
+                        maxLength={2000}
+                        placeholder={activeConv.isLocked ? 'Write an encrypted message...' : 'Write a message... (hold any bubble for options)'}
+                        className="flex-1 h-11 px-4 rounded-xl bg-neutral-50 dark:bg-[#18181D] border border-neutral-200 dark:border-neutral-800 text-sm focus:outline-none focus:border-[#C9A24B]"
+                      />
+                      <button
+                        type="submit"
+                        style={
+                          activeTheme.isCustom
+                            ? {
+                                backgroundColor: activeTheme.bubbleBgHex,
+                                color: activeTheme.bubbleTextHex,
+                              }
+                            : undefined
+                        }
+                        className={`h-11 px-5 rounded-xl flex items-center justify-center transition-colors ${activeTheme.sendBtn}`}
+                      >
+                        <Send className="w-4 h-4" />
+                      </button>
+                    </form>
+                  )}
                 </>
               )}
             </>
@@ -1352,6 +1559,161 @@ export function MessagesView({ preselectUid, preselectName, onClearPreselect }: 
             </form>
           </div>
         </div>
+      )}
+
+      {/* Long-Press Message Action Sheet: Delete for you, Delete for everyone, Edit, Translate, Forward */}
+      {actionMsg && (
+        <div
+          className="fixed inset-0 z-[70] bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setActionMsg(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full sm:max-w-sm rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#141418] border border-neutral-200 dark:border-neutral-800 p-5 space-y-2.5 shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-neutral-200 dark:border-neutral-800 pb-3">
+              <p className="text-xs font-medium text-neutral-500 truncate pr-4">
+                {actionMsg.isEncrypted
+                  ? decryptedMap[actionMsg.id] || 'Encrypted message'
+                  : actionMsg.text || (actionMsg.sharedKind ? `Shared ${actionMsg.sharedKind}` : 'Message')}
+              </p>
+              <button onClick={() => setActionMsg(null)} className="p-1 rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {actionMsg.senderId === profile?.uid && !actionMsg.isEncrypted && !actionMsg.isDeleted && (
+              <button
+                onClick={() => {
+                  setEditingMsg({ id: actionMsg.id, text: actionMsg.text || '' });
+                  setActionMsg(null);
+                }}
+                className="w-full py-3 px-4 rounded-xl bg-neutral-100 dark:bg-[#1C1C22] hover:bg-[#C9A24B]/15 text-sm font-medium flex items-center gap-3"
+              >
+                <Edit2 className="w-4 h-4 text-[#C9A24B]" />
+                Edit
+              </button>
+            )}
+
+            {!actionMsg.isDeleted && (
+              <button
+                onClick={() => {
+                  const contentText = actionMsg.isEncrypted
+                    ? decryptedMap[actionMsg.id] || ''
+                    : actionMsg.text || '';
+                  if (contentText) void handleTranslateMsg(actionMsg.id, contentText);
+                  setActionMsg(null);
+                }}
+                disabled={Boolean(translatingIds[actionMsg.id])}
+                className="w-full py-3 px-4 rounded-xl bg-neutral-100 dark:bg-[#1C1C22] hover:bg-[#C9A24B]/15 text-sm font-medium flex items-center justify-between"
+              >
+                <span className="flex items-center gap-3">
+                  <Languages className="w-4 h-4 text-[#C9A24B]" />
+                  Translate ({translateTarget.toUpperCase()})
+                </span>
+              </button>
+            )}
+
+            {!actionMsg.isDeleted && (
+              <button
+                onClick={() => {
+                  setForwardMsg(actionMsg);
+                  setActionMsg(null);
+                }}
+                className="w-full py-3 px-4 rounded-xl bg-neutral-100 dark:bg-[#1C1C22] hover:bg-[#C9A24B]/15 text-sm font-medium flex items-center gap-3"
+              >
+                <Forward className="w-4 h-4 text-[#C9A24B]" />
+                Forward
+              </button>
+            )}
+
+            <button
+              onClick={() => {
+                void handleDeleteForYou(actionMsg);
+                setActionMsg(null);
+              }}
+              className="w-full py-3 px-4 rounded-xl bg-neutral-100 dark:bg-[#1C1C22] hover:bg-red-500/10 text-sm font-medium flex items-center gap-3 text-amber-600 dark:text-amber-400"
+            >
+              <UserX className="w-4 h-4" />
+              Delete for you
+            </button>
+
+            {actionMsg.senderId === profile?.uid && !actionMsg.isDeleted && (
+              <button
+                onClick={() => {
+                  void handleDeleteForEveryone(actionMsg);
+                  setActionMsg(null);
+                }}
+                className="w-full py-3 px-4 rounded-xl bg-red-500/10 hover:bg-red-500/20 text-sm font-medium flex items-center gap-3 text-red-500"
+              >
+                <Trash2 className="w-4 h-4" />
+                Delete for everyone
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Forward Message Picker Modal */}
+      {forwardMsg && (
+        <div
+          className="fixed inset-0 z-[75] bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setForwardMsg(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full sm:max-w-md max-h-[75vh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#141418] border border-neutral-200 dark:border-neutral-800 overflow-hidden shadow-2xl"
+          >
+            <div className="px-5 py-4 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between">
+              <h3 className="font-display text-xl font-semibold">Forward Message</h3>
+              <button onClick={() => setForwardMsg(null)} className="p-1.5 rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-3 space-y-1.5">
+              {conversations
+                .filter((c) => !c.isHidden)
+                .map((conv) => {
+                  const other = getOtherUser(conv);
+                  const title = other?.displayName || conv.title || 'Chat';
+                  return (
+                    <button
+                      key={conv.id}
+                      onClick={() => void handleForwardToConversation(conv, forwardMsg)}
+                      className="w-full flex items-center justify-between gap-3 p-3 rounded-xl hover:bg-neutral-100 dark:hover:bg-[#1D1D24] text-left transition-colors"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        {other ? (
+                          <Avatar src={other.avatarUrl} name={other.displayName} size="sm" />
+                        ) : (
+                          <div className="w-8 h-8 rounded-full bg-[#C9A24B]/15 text-[#C9A24B] flex items-center justify-center">
+                            <Users className="w-4 h-4" />
+                          </div>
+                        )}
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold truncate">{title}</p>
+                          <p className="text-[11px] text-neutral-500 truncate">
+                            {other?.username ? `@${other.username}` : `${conv.participantIds.length} members`}
+                          </p>
+                        </div>
+                      </div>
+                      <span className="px-3 py-1.5 rounded-lg gold-gradient-bg text-[#09090B] text-[11px] font-semibold">
+                        Send
+                      </span>
+                    </button>
+                  );
+                })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Fullscreen Media Player for DM shared Reels / Posts */}
+      {fullscreenLookup && (
+        <FullscreenMediaModal
+          lookup={fullscreenLookup}
+          onClose={() => setFullscreenLookup(null)}
+        />
       )}
     </div>
   );

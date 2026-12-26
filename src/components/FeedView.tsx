@@ -1,6 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Bookmark,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
@@ -12,6 +11,7 @@ import {
   Heart,
   Image as ImageIcon,
   Layers,
+  Maximize2,
   Megaphone,
   MessageCircle,
   Music2,
@@ -44,10 +44,13 @@ import {
 } from 'firebase/firestore';
 import { useAuth } from '../contexts/AuthContext';
 import { OperationType, db, handleFirestoreError } from '../lib/firebase';
-import { formatCompactNumber, formatRelativeTime } from '../lib/media';
+import { formatCompactNumber, formatRelativeTime, isVideoMedia } from '../lib/media';
 import { recordUniqueStoryView, recordUniqueView } from '../lib/views';
 import type { CommentItem, Post, PublicProfile, Reel, Story, StoryReactionUser } from '../lib/types';
 import { Avatar, GoldenStarBadge } from './BrandMark';
+import { FullscreenMediaModal } from './FullscreenMediaModal';
+import { LikesViewsModal } from './LikesViewsModal';
+import { ReelMediaPlayer } from './ReelMediaPlayer';
 import { ShareSheetModal } from './ShareSheetModal';
 
 const STORY_EMOJIS = ['🔥', '😍', '👏', '😂', '😮', '❤️'] as const;
@@ -85,7 +88,22 @@ export function FeedView({ onOpenComposer, onViewProfile }: FeedViewProps) {
   const [storyViewers, setStoryViewers] = useState<StoryReactionUser[]>([]);
   const [storyLikers, setStoryLikers] = useState<StoryReactionUser[]>([]);
   const [loadingInsights, setLoadingInsights] = useState(false);
+  const [storyProgress, setStoryProgress] = useState(0);
+  const [storyMuted, setStoryMuted] = useState(false);
+  const [storyReplyText, setStoryReplyText] = useState('');
+  const [storyReplySending, setStoryReplySending] = useState(false);
+  const [storyReplyFocused, setStoryReplyFocused] = useState(false);
   const storyTouchStartYRef = useRef<number | null>(null);
+
+  const [playingFeedReelId, setPlayingFeedReelId] = useState<string | null>(null);
+  const [feedMuted, setFeedMuted] = useState(false);
+  const [likesViewsTarget, setLikesViewsTarget] = useState<{
+    entityType: 'posts' | 'reels';
+    entityId: string;
+    likesCount: number;
+    viewsCount: number;
+  } | null>(null);
+  const [fullscreenTarget, setFullscreenTarget] = useState<{ reel?: Reel; post?: Post } | null>(null);
 
   const [activePostForComments, setActivePostForComments] = useState<Post | null>(null);
   const [comments, setComments] = useState<CommentItem[]>([]);
@@ -678,6 +696,8 @@ export function FeedView({ onOpenComposer, onViewProfile }: FeedViewProps) {
   const openStoryAt = (story: Story) => {
     setActiveStory(story);
     setShowStoryInsights(false);
+    setStoryProgress(0);
+    setStoryReplyText('');
     if (profile) {
       void recordUniqueStoryView(story.id, profile).then((counted) => {
         if (counted) {
@@ -696,19 +716,187 @@ export function FeedView({ onOpenComposer, onViewProfile }: FeedViewProps) {
     }
   };
 
-  const handleOpenStory = (story: Story) => openStoryAt(story);
+  // Group Stories cleanly per user so each user has their own separate story section
+  const storyGroups = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        authorId: string;
+        authorUsername: string;
+        authorDisplayName: string;
+        authorAvatarUrl?: string;
+        closeFriendsOnly?: boolean;
+        stories: Story[];
+      }
+    >();
+    for (const s of stories) {
+      const existing = map.get(s.authorId);
+      if (existing) {
+        existing.stories.push(s);
+        if (s.closeFriendsOnly) existing.closeFriendsOnly = true;
+      } else {
+        map.set(s.authorId, {
+          authorId: s.authorId,
+          authorUsername: s.authorUsername,
+          authorDisplayName: s.authorDisplayName,
+          authorAvatarUrl: s.authorAvatarUrl,
+          closeFriendsOnly: s.closeFriendsOnly,
+          stories: [s],
+        });
+      }
+    }
+    return Array.from(map.values()).map((g) => ({
+      ...g,
+      stories: [...g.stories].reverse(),
+    }));
+  }, [stories]);
 
-  const activeStoryIndex = activeStory ? stories.findIndex((s) => s.id === activeStory.id) : -1;
+  const activeStoryGroup = useMemo(
+    () => (activeStory ? storyGroups.find((g) => g.authorId === activeStory.authorId) || null : null),
+    [activeStory, storyGroups],
+  );
+  const activeStoryGroupList = activeStoryGroup?.stories || (activeStory ? [activeStory] : []);
+  const activeStoryIndex = activeStory
+    ? activeStoryGroupList.findIndex((s) => s.id === activeStory.id)
+    : -1;
 
   const handleStepStory = (dir: -1 | 1) => {
     if (activeStoryIndex < 0) return;
     const nextIdx = activeStoryIndex + dir;
-    if (nextIdx >= 0 && nextIdx < stories.length) {
-      openStoryAt(stories[nextIdx]);
+    if (nextIdx >= 0 && nextIdx < activeStoryGroupList.length) {
+      openStoryAt(activeStoryGroupList[nextIdx]);
     } else if (dir === 1) {
       setActiveStory(null);
       setShowStoryInsights(false);
     }
+  };
+
+  // Auto-advance Story according to chosen durationSeconds (5s..40s)
+  useEffect(() => {
+    if (!activeStory || showStoryInsights || storyReplyFocused || storyReplySending) return;
+    const durationMs = Math.max(5, Math.min(60, activeStory.durationSeconds || 15)) * 1000;
+    const stepMs = 150;
+    const stepPct = (stepMs / durationMs) * 100;
+    const timer = window.setInterval(() => {
+      setStoryProgress((prev) => {
+        if (prev + stepPct >= 100) {
+          return 100;
+        }
+        return prev + stepPct;
+      });
+    }, stepMs);
+    return () => window.clearInterval(timer);
+  }, [activeStory, showStoryInsights, storyReplyFocused, storyReplySending]);
+
+  useEffect(() => {
+    if (storyProgress >= 100 && activeStory) {
+      handleStepStory(1);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [storyProgress]);
+
+  const handleSendStoryReply = async (e: React.FormEvent, story: Story) => {
+    e.preventDefault();
+    if (!profile || !storyReplyText.trim() || storyReplySending) return;
+    const reply = storyReplyText.trim().slice(0, 500);
+    setStoryReplySending(true);
+    try {
+      const convSnap = await getDocs(
+        query(collection(db, 'conversations'), where('participantIds', 'array-contains', profile.uid), limit(40)),
+      );
+      const existing = convSnap.docs.find((d) => {
+        const data = d.data() as { type?: string; participantIds?: string[] };
+        return (
+          data.type === 'direct' &&
+          Array.isArray(data.participantIds) &&
+          data.participantIds.length === 2 &&
+          data.participantIds.includes(story.authorId)
+        );
+      });
+      let convId = existing?.id;
+      if (!convId) {
+        const created = await addDoc(collection(db, 'conversations'), {
+          type: 'direct',
+          title: story.authorDisplayName.slice(0, 80),
+          isLocked: false,
+          isHidden: false,
+          chatTheme: 'gold',
+          disappearingHours: 0,
+          participantIds: [profile.uid, story.authorId],
+          createdBy: profile.uid,
+          lastMessagePreview: `Story reply: ${reply}`.slice(0, 120),
+          lastMessageSenderId: profile.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        convId = created.id;
+      }
+
+      const storyMediaIsVideo = isVideoMedia(story.mediaUrl, story.storyType === 'video' ? 'video' : 'image');
+      await addDoc(collection(db, 'conversations', convId, 'messages'), {
+        senderId: profile.uid,
+        senderName: profile.displayName,
+        text: `Replied to story: ${reply}`,
+        isEncrypted: false,
+        messageType: 'text',
+        isDeleted: false,
+        ...(story.mediaUrl
+          ? {
+              sharedKind: 'post',
+              sharedEntityId: story.id,
+              sharedAuthorUsername: story.authorUsername,
+              sharedCaption: (story.textContent || 'Story').slice(0, 140),
+              sharedMediaUrl: story.mediaUrl,
+              sharedMediaType: storyMediaIsVideo ? 'video' : 'image',
+            }
+          : {}),
+        createdAt: serverTimestamp(),
+      });
+      await updateDoc(doc(db, 'conversations', convId), {
+        lastMessagePreview: `Replied to story: ${reply}`.slice(0, 120),
+        lastMessageSenderId: profile.uid,
+        updatedAt: serverTimestamp(),
+      });
+      if (story.authorId !== profile.uid) {
+        await addDoc(collection(db, 'notifications'), {
+          recipientId: story.authorId,
+          actorId: profile.uid,
+          actorName: (profile.displayName || 'User').slice(0, 60),
+          type: 'story',
+          entityId: story.id,
+          message: `${profile.displayName} replied to your story: "${reply.slice(0, 60)}"`,
+          isRead: false,
+          createdAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+      setStoryReplyText('');
+      setStoryReplyFocused(false);
+      showToast('Reply sent to DM!');
+    } catch {
+      showToast('Unable to send story reply.');
+    } finally {
+      setStoryReplySending(false);
+    }
+  };
+
+  const handleToggleSaveReel = async (reel: Reel) => {
+    const current = privateData?.savedReelIds || [];
+    const exists = current.includes(reel.id);
+    const next = exists ? current.filter((id) => id !== reel.id) : [reel.id, ...current].slice(0, 200);
+    await updatePrivatePrefs({ savedReelIds: next });
+    showToast(exists ? 'Removed from saved' : 'Reel saved!');
+  };
+
+  const handleRepostReel = async (reel: Reel) => {
+    const current = privateData?.repostedReelIds || [];
+    const exists = current.includes(reel.id);
+    const next = exists ? current.filter((id) => id !== reel.id) : [reel.id, ...current].slice(0, 200);
+    await updatePrivatePrefs({ repostedReelIds: next });
+    await updateDoc(doc(db, 'reels', reel.id), {
+      sharesCount: increment(exists ? -1 : 1),
+      updatedAt: serverTimestamp(),
+    }).catch(() => {});
+    showToast(exists ? 'Repost removed' : 'Reposted to your profile!');
   };
 
   const handleToggleStoryLike = async (story: Story) => {
@@ -888,7 +1076,7 @@ export function FeedView({ onOpenComposer, onViewProfile }: FeedViewProps) {
           </button>
         </section>
 
-        {/* Stories Strip */}
+        {/* Stories Strip — Separate Ring per User */}
         <section className="flex items-center gap-4 overflow-x-auto pb-2">
           <button
             onClick={() => onOpenComposer('story')}
@@ -900,26 +1088,31 @@ export function FeedView({ onOpenComposer, onViewProfile }: FeedViewProps) {
             <span className="text-[11px] font-medium text-neutral-500 whitespace-nowrap">Add Story</span>
           </button>
 
-          {stories.map((story) => (
+          {storyGroups.map((group) => (
             <button
-              key={story.id}
-              onClick={() => handleOpenStory(story)}
-              className="flex flex-col items-center gap-1.5 shrink-0"
+              key={group.authorId}
+              onClick={() => openStoryAt(group.stories[0])}
+              className="relative flex flex-col items-center gap-1.5 shrink-0"
             >
               <div
                 className={`rounded-full p-[2px] ${
-                  story.closeFriendsOnly ? 'bg-gradient-to-tr from-emerald-500 to-lime-400' : ''
+                  group.closeFriendsOnly ? 'bg-gradient-to-tr from-emerald-500 to-lime-400' : ''
                 }`}
               >
                 <Avatar
-                  src={story.authorAvatarUrl}
-                  name={story.authorDisplayName}
+                  src={group.authorAvatarUrl}
+                  name={group.authorDisplayName}
                   size="lg"
-                  hasStoryRing={!story.closeFriendsOnly}
+                  hasStoryRing={!group.closeFriendsOnly}
                 />
               </div>
+              {group.stories.length > 1 && (
+                <span className="absolute -top-0.5 right-0 min-w-[18px] h-[18px] px-1 rounded-full bg-[#C9A24B] text-[#09090B] text-[10px] font-bold flex items-center justify-center border-2 border-[#F8F7F4] dark:border-[#09090B] tabular-nums">
+                  {group.stories.length}
+                </span>
+              )}
               <span className="text-[11px] text-neutral-600 dark:text-neutral-300 truncate max-w-[68px]">
-                {story.authorUsername}
+                {group.authorUsername}
               </span>
             </button>
           ))}
@@ -1014,25 +1207,57 @@ export function FeedView({ onOpenComposer, onViewProfile }: FeedViewProps) {
                     </p>
                   )}
 
-                  <div
-                    onClick={() => markFeedViewOnce('reels', reel.id)}
-                    onDoubleClick={() => {
-                      triggerHeartBurst(burstKey);
-                      if (!liked) void handleToggleReelLike(reel);
-                    }}
-                    className="relative bg-black cursor-pointer select-none overflow-hidden"
-                  >
-                    <img
-                      src={reel.mediaUrl}
-                      alt={reel.caption || 'Reel'}
-                      referrerPolicy="no-referrer"
-                      className="w-full max-h-[540px] object-cover"
+                  <div className="relative h-[460px] bg-black overflow-hidden">
+                    <ReelMediaPlayer
+                      mediaUrl={reel.mediaUrl}
+                      coverUrl={reel.coverUrl}
+                      mediaType={reel.mediaType}
+                      audioUrl={reel.audioUrl}
+                      audioTrack={reel.audioTrack}
+                      audioTrackId={reel.audioTrackId}
+                      durationSeconds={reel.durationSeconds}
+                      isActive={playingFeedReelId === reel.id}
+                      isPaused={playingFeedReelId !== reel.id}
+                      isMuted={feedMuted}
+                      onChangeMuted={setFeedMuted}
+                      onTapSurface={() => {
+                        markFeedViewOnce('reels', reel.id);
+                        setPlayingFeedReelId((cur) => (cur === reel.id ? null : reel.id));
+                      }}
+                      onDoubleTapSurface={() => {
+                        triggerHeartBurst(burstKey);
+                        if (!liked) void handleToggleReelLike(reel);
+                      }}
+                      soundButtonClassName="absolute top-3 right-3 z-20 w-9 h-9 rounded-full bg-black/60 border border-white/25 text-white flex items-center justify-center hover:bg-black/80"
                     />
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-black/20 pointer-events-none" />
-                    <span className="absolute top-3 right-3 w-9 h-9 rounded-full bg-black/55 border border-white/25 flex items-center justify-center text-white pointer-events-none">
-                      <Play className="w-4 h-4 fill-white ml-0.5" />
-                    </span>
-                    <div className="absolute bottom-3 left-4 right-4 flex items-center justify-between text-white text-[11px] pointer-events-none">
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/20 pointer-events-none" />
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setPlayingFeedReelId(null);
+                        setFullscreenTarget({ reel });
+                      }}
+                      aria-label="Open Reel Fullscreen"
+                      title="Fullscreen"
+                      className="absolute top-3 left-3 z-20 w-9 h-9 rounded-full bg-black/60 border border-white/25 text-white flex items-center justify-center hover:bg-black/80"
+                    >
+                      <Maximize2 className="w-4 h-4" />
+                    </button>
+                    {playingFeedReelId !== reel.id && (
+                      <button
+                        onClick={() => {
+                          markFeedViewOnce('reels', reel.id);
+                          setPlayingFeedReelId(reel.id);
+                        }}
+                        aria-label="Play Reel with sound"
+                        className="absolute inset-0 z-10 flex items-center justify-center bg-black/20"
+                      >
+                        <span className="w-14 h-14 rounded-full bg-black/65 border border-white/30 flex items-center justify-center text-white">
+                          <Play className="w-6 h-6 fill-white ml-0.5" />
+                        </span>
+                      </button>
+                    )}
+                    <div className="absolute bottom-3 left-4 right-4 flex items-center justify-between text-white text-[11px] pointer-events-none z-10">
                       <span className="inline-flex items-center gap-1.5 truncate max-w-[70%]">
                         {reel.audioTrack && (
                           <>
@@ -1047,7 +1272,7 @@ export function FeedView({ onOpenComposer, onViewProfile }: FeedViewProps) {
                       </span>
                     </div>
                     {heartBurstKey === burstKey && (
-                      <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                      <div className="absolute inset-0 z-20 flex items-center justify-center pointer-events-none">
                         <Heart className="w-24 h-24 text-[#E7C97A] fill-[#E7C97A] drop-shadow-2xl animate-ping" />
                       </div>
                     )}
@@ -1055,33 +1280,60 @@ export function FeedView({ onOpenComposer, onViewProfile }: FeedViewProps) {
 
                   <div className="flex items-center justify-between px-4 py-3 border-t border-neutral-100 dark:border-neutral-800/70">
                     <div className="flex items-center gap-1 sm:gap-2">
-                      <button
-                        onClick={() => handleToggleReelLike(reel)}
-                        className={`min-h-[40px] px-2.5 rounded-lg inline-flex items-center gap-1.5 text-xs font-medium transition-colors ${
-                          liked ? 'text-[#C9A24B]' : 'text-neutral-500 hover:text-neutral-900 dark:hover:text-white'
-                        }`}
-                      >
-                        <Heart className={`w-[18px] h-[18px] ${liked ? 'fill-[#C9A24B]' : ''}`} />
-                        {!privateData?.hideLikeCounts && (
-                          <span className="tabular-nums">{formatCompactNumber(reel.likesCount)}</span>
-                        )}
-                      </button>
+                      <div className="inline-flex items-center">
+                        <button
+                          onClick={() => handleToggleReelLike(reel)}
+                          aria-label="Like reel"
+                          className={`min-h-[40px] pl-2.5 pr-1 rounded-l-lg inline-flex items-center transition-colors ${
+                            liked ? 'text-[#C9A24B]' : 'text-neutral-500 hover:text-neutral-900 dark:hover:text-white'
+                          }`}
+                        >
+                          <Heart className={`w-[18px] h-[18px] ${liked ? 'fill-[#C9A24B]' : ''}`} />
+                        </button>
+                        <button
+                          onClick={() =>
+                            setLikesViewsTarget({
+                              entityType: 'reels',
+                              entityId: reel.id,
+                              likesCount: reel.likesCount || 0,
+                              viewsCount: reel.viewsCount || 0,
+                            })
+                          }
+                          title="View likes and views"
+                          className="min-h-[40px] pl-1 pr-2.5 rounded-r-lg inline-flex items-center gap-1 text-xs font-medium text-neutral-600 dark:text-neutral-300 hover:text-[#C9A24B] transition-colors"
+                        >
+                          <span>Like</span>
+                          {!privateData?.hideLikeCounts && (
+                            <span className="tabular-nums text-neutral-500">· {formatCompactNumber(reel.likesCount)}</span>
+                          )}
+                        </button>
+                      </div>
 
                       <button
                         onClick={() => setShareReel(reel)}
                         className="min-h-[40px] px-2.5 rounded-lg inline-flex items-center gap-1.5 text-xs font-medium text-neutral-500 hover:text-neutral-900 dark:hover:text-white transition-colors"
                         aria-label="Share reel"
+                        title="Share, Save & Download"
                       >
                         <Share2 className="w-[17px] h-[17px]" />
+                        <span>Share</span>
                       </button>
                     </div>
 
                     <button
-                      onClick={() => void handleDownloadMedia(reel.mediaUrl, `starkar_reel_${reel.id}.jpg`)}
-                      className="min-h-[40px] px-2.5 rounded-lg text-neutral-500 hover:text-[#C9A24B] transition-colors"
-                      title="Download Reel"
+                      onClick={() =>
+                        setLikesViewsTarget({
+                          entityType: 'reels',
+                          entityId: reel.id,
+                          likesCount: reel.likesCount || 0,
+                          viewsCount: reel.viewsCount || 0,
+                        })
+                      }
+                      className="min-h-[40px] px-2.5 rounded-lg inline-flex items-center gap-1 text-xs text-neutral-500 hover:text-[#C9A24B] tabular-nums"
+                      title="Views"
                     >
-                      <Download className="w-[18px] h-[18px]" />
+                      <Eye className="w-4 h-4" />
+                      {formatCompactNumber(reel.viewsCount || 0)}
                     </button>
                   </div>
                 </article>
@@ -1090,7 +1342,6 @@ export function FeedView({ onOpenComposer, onViewProfile }: FeedViewProps) {
 
             const post = entry.post;
             const liked = likedPostIds.has(post.id);
-            const saved = savedSet.has(post.id);
             const isMine = post.authorId === profile?.uid;
             const burstKey = `post:${post.id}`;
             return (
@@ -1155,7 +1406,7 @@ export function FeedView({ onOpenComposer, onViewProfile }: FeedViewProps) {
                   </p>
                 )}
 
-                {/* Media with Double-Tap Heart Burst */}
+                {/* Media (Photo or Video) with Fullscreen + Double-Tap Heart Burst */}
                 {post.mediaUrls && post.mediaUrls.length > 0 && (
                   <div
                     onClick={() => markFeedViewOnce('posts', post.id)}
@@ -1167,15 +1418,39 @@ export function FeedView({ onOpenComposer, onViewProfile }: FeedViewProps) {
                       post.mediaUrls.length > 1 ? 'grid-cols-2' : 'grid-cols-1'
                     }`}
                   >
-                    {post.mediaUrls.map((url, idx) => (
-                      <img
-                        key={idx}
-                        src={url}
-                        alt={`Post media ${idx + 1}`}
-                        referrerPolicy="no-referrer"
-                        className="w-full max-h-[520px] object-cover bg-[#0D0D10]"
-                      />
-                    ))}
+                    {post.mediaUrls.map((url, idx) =>
+                      isVideoMedia(url, post.postType === 'video' ? 'video' : undefined) ? (
+                        <video
+                          key={idx}
+                          src={url}
+                          controls
+                          playsInline
+                          preload="metadata"
+                          className="w-full max-h-[520px] object-contain bg-black"
+                        />
+                      ) : (
+                        <img
+                          key={idx}
+                          src={url}
+                          alt={`Post media ${idx + 1}`}
+                          referrerPolicy="no-referrer"
+                          onClick={() => setFullscreenTarget({ post })}
+                          className="w-full max-h-[520px] object-cover bg-[#0D0D10]"
+                        />
+                      ),
+                    )}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setFullscreenTarget({ post });
+                      }}
+                      title="Open Fullscreen"
+                      aria-label="Open Fullscreen"
+                      className="absolute top-3 left-3 w-8 h-8 rounded-full bg-black/55 border border-white/25 text-white flex items-center justify-center hover:bg-black/80"
+                    >
+                      <Maximize2 className="w-3.5 h-3.5" />
+                    </button>
                     {heartBurstKey === burstKey && (
                       <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
                         <Heart className="w-24 h-24 text-[#E7C97A] fill-[#E7C97A] drop-shadow-2xl animate-ping" />
@@ -1184,20 +1459,37 @@ export function FeedView({ onOpenComposer, onViewProfile }: FeedViewProps) {
                   </div>
                 )}
 
-                {/* Actions */}
+                {/* Actions (Save & Download moved into Share sheet; Like label opens Likes & Views) */}
                 <div className="flex items-center justify-between px-4 py-3 border-t border-neutral-100 dark:border-neutral-800/70">
                   <div className="flex items-center gap-1 sm:gap-2">
-                    <button
-                      onClick={() => handleToggleLike(post)}
-                      className={`min-h-[40px] px-2.5 rounded-lg inline-flex items-center gap-1.5 text-xs font-medium transition-colors ${
-                        liked ? 'text-[#C9A24B]' : 'text-neutral-500 hover:text-neutral-900 dark:hover:text-white'
-                      }`}
-                    >
-                      <Heart className={`w-[18px] h-[18px] ${liked ? 'fill-[#C9A24B]' : ''}`} />
-                      {!privateData?.hideLikeCounts && (
-                        <span className="tabular-nums">{formatCompactNumber(post.likesCount)}</span>
-                      )}
-                    </button>
+                    <div className="inline-flex items-center">
+                      <button
+                        onClick={() => handleToggleLike(post)}
+                        aria-label="Like post"
+                        className={`min-h-[40px] pl-2.5 pr-1 rounded-l-lg inline-flex items-center transition-colors ${
+                          liked ? 'text-[#C9A24B]' : 'text-neutral-500 hover:text-neutral-900 dark:hover:text-white'
+                        }`}
+                      >
+                        <Heart className={`w-[18px] h-[18px] ${liked ? 'fill-[#C9A24B]' : ''}`} />
+                      </button>
+                      <button
+                        onClick={() =>
+                          setLikesViewsTarget({
+                            entityType: 'posts',
+                            entityId: post.id,
+                            likesCount: post.likesCount || 0,
+                            viewsCount: post.viewsCount || 0,
+                          })
+                        }
+                        title="View likes and views"
+                        className="min-h-[40px] pl-1 pr-2.5 rounded-r-lg inline-flex items-center gap-1 text-xs font-medium text-neutral-600 dark:text-neutral-300 hover:text-[#C9A24B] transition-colors"
+                      >
+                        <span>Like</span>
+                        {!privateData?.hideLikeCounts && (
+                          <span className="tabular-nums text-neutral-500">· {formatCompactNumber(post.likesCount)}</span>
+                        )}
+                      </button>
+                    </div>
 
                     <button
                       onClick={() => setActivePostForComments(post)}
@@ -1218,34 +1510,28 @@ export function FeedView({ onOpenComposer, onViewProfile }: FeedViewProps) {
                     <button
                       onClick={() => setSharePost(post)}
                       className="min-h-[40px] px-2.5 rounded-lg inline-flex items-center gap-1.5 text-xs font-medium text-neutral-500 hover:text-neutral-900 dark:hover:text-white transition-colors"
-                      aria-label="Share post"
-                      title="Share post"
+                      aria-label="Share, Save & Download"
+                      title="Share, Save & Download"
                     >
                       <Share2 className="w-[17px] h-[17px]" />
                     </button>
                   </div>
 
-                  <div className="flex items-center gap-1">
-                    {post.mediaUrls && post.mediaUrls[0] && (
-                      <button
-                        onClick={() => void handleDownloadMedia(post.mediaUrls![0], `starkar_post_${post.id}.jpg`)}
-                        aria-label="Download post image"
-                        title="Download image"
-                        className="min-h-[40px] px-2 rounded-lg text-neutral-500 hover:text-[#C9A24B] transition-colors"
-                      >
-                        <Download className="w-[17px] h-[17px]" />
-                      </button>
-                    )}
-                    <button
-                      onClick={() => handleToggleSave(post)}
-                      aria-label="Save post"
-                      className={`min-h-[40px] px-2.5 rounded-lg transition-colors ${
-                        saved ? 'text-[#C9A24B]' : 'text-neutral-500 hover:text-neutral-900 dark:hover:text-white'
-                      }`}
-                    >
-                      <Bookmark className={`w-[18px] h-[18px] ${saved ? 'fill-[#C9A24B]' : ''}`} />
-                    </button>
-                  </div>
+                  <button
+                    onClick={() =>
+                      setLikesViewsTarget({
+                        entityType: 'posts',
+                        entityId: post.id,
+                        likesCount: post.likesCount || 0,
+                        viewsCount: post.viewsCount || 0,
+                      })
+                    }
+                    className="min-h-[40px] px-2.5 rounded-lg inline-flex items-center gap-1 text-xs text-neutral-500 hover:text-[#C9A24B] tabular-nums"
+                    title="Views"
+                  >
+                    <Eye className="w-4 h-4" />
+                    {formatCompactNumber(post.viewsCount || 0)}
+                  </button>
                 </div>
               </article>
             );
@@ -1332,31 +1618,50 @@ export function FeedView({ onOpenComposer, onViewProfile }: FeedViewProps) {
                 : 'bg-[#0E0E11]'
             }`}
           >
-            {activeStory.mediaUrl && (
-              <>
-                <img
-                  src={activeStory.mediaUrl}
-                  alt={activeStory.authorDisplayName}
-                  referrerPolicy="no-referrer"
-                  className="absolute inset-0 w-full h-full object-cover"
-                />
-                <div className="absolute inset-0 bg-gradient-to-t from-black/88 via-black/20 to-black/65 pointer-events-none" />
-              </>
-            )}
+            {activeStory.mediaUrl ? (
+              activeStory.storyType === 'video' || isVideoMedia(activeStory.mediaUrl) || activeStory.audioUrl || activeStory.audioTrack ? (
+                <div className="absolute inset-0 z-0">
+                  <ReelMediaPlayer
+                    mediaUrl={activeStory.mediaUrl}
+                    mediaType={activeStory.storyType === 'video' || isVideoMedia(activeStory.mediaUrl) ? 'video' : 'image'}
+                    audioUrl={activeStory.audioUrl}
+                    audioTrack={activeStory.audioTrack}
+                    durationSeconds={activeStory.durationSeconds}
+                    isActive
+                    isPaused={showStoryInsights || storyReplyFocused}
+                    isMuted={storyMuted}
+                    onChangeMuted={setStoryMuted}
+                    soundButtonClassName="absolute top-20 right-4 z-20 w-9 h-9 rounded-full bg-black/55 border border-white/25 text-white flex items-center justify-center"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/88 via-black/15 to-black/65 pointer-events-none" />
+                </div>
+              ) : (
+                <>
+                  <img
+                    src={activeStory.mediaUrl}
+                    alt={activeStory.authorDisplayName}
+                    referrerPolicy="no-referrer"
+                    className="absolute inset-0 w-full h-full object-cover"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/88 via-black/20 to-black/65 pointer-events-none" />
+                </>
+              )
+            ) : null}
 
-            {/* Top Segmented Progress Bars + Header */}
+            {/* Top Segmented Progress Bars (ONLY THIS USER'S STORIES) + Header */}
             <div className="relative z-10 space-y-3" onClick={(e) => e.stopPropagation()}>
               <div className="flex items-center gap-1">
-                {stories.map((s, idx) => (
-                  <div key={s.id} className="h-[2.5px] flex-1 rounded-full bg-white/25 overflow-hidden">
+                {activeStoryGroupList.map((s, idx) => (
+                  <div key={s.id} className="h-[3px] flex-1 rounded-full bg-white/25 overflow-hidden">
                     <div
-                      className={`h-full rounded-full transition-all duration-300 ${
+                      className={`h-full rounded-full ${
                         idx < activeStoryIndex
                           ? 'w-full bg-white'
                           : idx === activeStoryIndex
-                          ? 'w-full bg-[#E7C97A]'
+                          ? 'bg-[#E7C97A] transition-all duration-150'
                           : 'w-0'
                       }`}
+                      style={idx === activeStoryIndex ? { width: `${storyProgress}%` } : undefined}
                     />
                   </div>
                 ))}
@@ -1381,7 +1686,9 @@ export function FeedView({ onOpenComposer, onViewProfile }: FeedViewProps) {
                         </span>
                       )}
                     </div>
-                    <p className="text-[11px] text-neutral-300">{formatRelativeTime(activeStory.createdAt)}</p>
+                    <p className="text-[11px] text-neutral-300">
+                      {formatRelativeTime(activeStory.createdAt)} · {activeStory.durationSeconds || 15}s
+                    </p>
                   </div>
                 </button>
                 <div className="flex items-center gap-1.5 shrink-0">
@@ -1420,7 +1727,7 @@ export function FeedView({ onOpenComposer, onViewProfile }: FeedViewProps) {
                 <ChevronLeft className="w-4 h-4" />
               </button>
             )}
-            {activeStoryIndex < stories.length - 1 && (
+            {activeStoryIndex < activeStoryGroupList.length - 1 && (
               <button
                 onClick={(e) => {
                   e.stopPropagation();
@@ -1433,8 +1740,8 @@ export function FeedView({ onOpenComposer, onViewProfile }: FeedViewProps) {
               </button>
             )}
 
-            {/* Bottom Content + Reactions + Like + Owner Insights Trigger */}
-            <div className="relative z-10 space-y-3" onClick={(e) => e.stopPropagation()}>
+            {/* Bottom Content + Reactions + Reply Input + Like + Owner Insights Trigger */}
+            <div className="relative z-10 space-y-2.5" onClick={(e) => e.stopPropagation()}>
               {activeStory.textContent && (
                 <p className="font-display text-2xl sm:text-3xl text-white text-center leading-snug drop-shadow">
                   {activeStory.textContent}
@@ -1457,37 +1764,63 @@ export function FeedView({ onOpenComposer, onViewProfile }: FeedViewProps) {
                 </div>
               )}
 
-              {/* Viewer Emoji Reaction Row + Heart Like Button */}
+              {/* Viewer Emoji Reaction Row + Reply Box + Heart Like Button */}
               {activeStory.authorId !== profile?.uid ? (
-                <div className="flex items-center justify-between gap-2 pt-1">
-                  <div className="flex items-center gap-1 bg-black/50 backdrop-blur-md rounded-full px-2 py-1.5 border border-white/15 overflow-x-auto">
-                    {STORY_EMOJIS.map((emoji) => (
-                      <button
-                        key={emoji}
-                        onClick={() => handleReactStoryEmoji(activeStory, emoji)}
-                        className="w-8 h-8 rounded-full hover:bg-white/15 text-base flex items-center justify-center transition-transform active:scale-125"
-                        title={`React ${emoji}`}
-                      >
-                        {emoji}
-                      </button>
-                    ))}
-                  </div>
-                  <button
-                    onClick={() => void handleToggleStoryLike(activeStory)}
-                    aria-label="Like story"
-                    className={`h-11 px-3.5 rounded-full backdrop-blur-md border flex items-center gap-1.5 text-xs font-semibold transition-all shrink-0 ${
-                      likedStoryIds.has(activeStory.id)
-                        ? 'bg-red-500/25 border-red-400 text-red-300'
-                        : 'bg-black/50 border-white/20 text-white hover:border-[#E7C97A]'
-                    }`}
-                  >
-                    <Heart
-                      className={`w-5 h-5 ${
-                        likedStoryIds.has(activeStory.id) ? 'fill-red-500 text-red-500' : ''
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <div className="flex items-center gap-1 bg-black/50 backdrop-blur-md rounded-full px-2 py-1.5 border border-white/15 overflow-x-auto">
+                      {STORY_EMOJIS.map((emoji) => (
+                        <button
+                          key={emoji}
+                          onClick={() => handleReactStoryEmoji(activeStory, emoji)}
+                          className="w-8 h-8 rounded-full hover:bg-white/15 text-base flex items-center justify-center transition-transform active:scale-125"
+                          title={`React ${emoji}`}
+                        >
+                          {emoji}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      onClick={() => void handleToggleStoryLike(activeStory)}
+                      aria-label="Like story"
+                      className={`h-11 px-3.5 rounded-full backdrop-blur-md border flex items-center gap-1.5 text-xs font-semibold transition-all shrink-0 ${
+                        likedStoryIds.has(activeStory.id)
+                          ? 'bg-red-500/25 border-red-400 text-red-300'
+                          : 'bg-black/50 border-white/20 text-white hover:border-[#E7C97A]'
                       }`}
+                    >
+                      <Heart
+                        className={`w-5 h-5 ${
+                          likedStoryIds.has(activeStory.id) ? 'fill-red-500 text-red-500' : ''
+                        }`}
+                      />
+                      <span className="tabular-nums">{activeStory.likesCount || 0}</span>
+                    </button>
+                  </div>
+
+                  {/* Direct Story Reply Form */}
+                  <form
+                    onSubmit={(e) => void handleSendStoryReply(e, activeStory)}
+                    className="flex items-center gap-2"
+                  >
+                    <input
+                      value={storyReplyText}
+                      onFocus={() => setStoryReplyFocused(true)}
+                      onBlur={() => setStoryReplyFocused(false)}
+                      onChange={(e) => setStoryReplyText(e.target.value)}
+                      maxLength={300}
+                      placeholder={`Reply to ${activeStory.authorDisplayName}...`}
+                      className="flex-1 h-10 px-4 rounded-full bg-black/55 backdrop-blur-md border border-white/25 text-xs text-white placeholder:text-neutral-300 focus:outline-none focus:border-[#E7C97A]"
                     />
-                    <span className="tabular-nums">{activeStory.likesCount || 0}</span>
-                  </button>
+                    <button
+                      type="submit"
+                      disabled={storyReplySending || !storyReplyText.trim()}
+                      className="h-10 px-4 rounded-full gold-gradient-bg text-[#09090B] text-xs font-semibold inline-flex items-center gap-1 disabled:opacity-50"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      Reply
+                    </button>
+                  </form>
                 </div>
               ) : (
                 <button
@@ -1508,7 +1841,7 @@ export function FeedView({ onOpenComposer, onViewProfile }: FeedViewProps) {
               )}
 
               <p className="text-[10px] text-neutral-300/80 text-center tabular-nums">
-                {activeStory.viewersCount || 0} views · {activeStory.likesCount || 0} likes · Tap left/right to navigate
+                {activeStoryIndex + 1}/{activeStoryGroupList.length} · {activeStory.viewersCount || 0} views · {activeStory.likesCount || 0} likes
               </p>
             </div>
 
@@ -1709,7 +2042,7 @@ export function FeedView({ onOpenComposer, onViewProfile }: FeedViewProps) {
         </div>
       )}
 
-      {/* Share Post Modal */}
+      {/* Share Post Modal (Includes Save & Download) */}
       {sharePost && (
         <ShareSheetModal
           item={{
@@ -1718,16 +2051,23 @@ export function FeedView({ onOpenComposer, onViewProfile }: FeedViewProps) {
             authorUsername: sharePost.authorUsername,
             caption: sharePost.caption,
             mediaUrl: sharePost.mediaUrls?.[0],
-            mediaType: sharePost.postType === 'video' ? 'video' : 'image',
+            mediaType: sharePost.postType === 'video' || isVideoMedia(sharePost.mediaUrls?.[0]) ? 'video' : 'image',
           }}
+          isSaved={savedSet.has(sharePost.id)}
+          onToggleSave={() => handleToggleSave(sharePost)}
           isReposted={(privateData?.repostedPostIds || []).includes(sharePost.id)}
           onToggleRepost={() => handleRepost(sharePost)}
+          onDownload={
+            sharePost.mediaUrls?.[0]
+              ? () => handleDownloadMedia(sharePost.mediaUrls![0], `starkar_post_${sharePost.id}`)
+              : undefined
+          }
           onShared={(msg) => showToast(msg)}
           onClose={() => setSharePost(null)}
         />
       )}
 
-      {/* Share Reel Modal */}
+      {/* Share Reel Modal (Includes Save & Download) */}
       {shareReel && (
         <ShareSheetModal
           item={{
@@ -1736,12 +2076,44 @@ export function FeedView({ onOpenComposer, onViewProfile }: FeedViewProps) {
             authorUsername: shareReel.authorUsername,
             caption: shareReel.caption,
             mediaUrl: shareReel.mediaUrl,
-            coverUrl: shareReel.mediaUrl,
-            mediaType: 'video',
+            coverUrl: shareReel.coverUrl,
+            mediaType: shareReel.mediaType || (isVideoMedia(shareReel.mediaUrl) ? 'video' : 'image'),
           }}
+          isSaved={(privateData?.savedReelIds || []).includes(shareReel.id)}
+          onToggleSave={() => handleToggleSaveReel(shareReel)}
           isReposted={(privateData?.repostedReelIds || []).includes(shareReel.id)}
+          onToggleRepost={() => handleRepostReel(shareReel)}
+          onDownload={() => handleDownloadMedia(shareReel.mediaUrl, `starkar_reel_${shareReel.id}`)}
           onShared={(msg) => showToast(msg)}
           onClose={() => setShareReel(null)}
+        />
+      )}
+
+      {/* Likes & Views Modal */}
+      {likesViewsTarget && (
+        <LikesViewsModal
+          entityType={likesViewsTarget.entityType}
+          entityId={likesViewsTarget.entityId}
+          likesCount={likesViewsTarget.likesCount}
+          viewsCount={likesViewsTarget.viewsCount}
+          onViewProfile={(uid) => {
+            setLikesViewsTarget(null);
+            onViewProfile(uid);
+          }}
+          onClose={() => setLikesViewsTarget(null)}
+        />
+      )}
+
+      {/* Fullscreen Media Player */}
+      {fullscreenTarget && (
+        <FullscreenMediaModal
+          initialReel={fullscreenTarget.reel || null}
+          initialPost={fullscreenTarget.post || null}
+          onViewProfile={(uid) => {
+            setFullscreenTarget(null);
+            onViewProfile(uid);
+          }}
+          onClose={() => setFullscreenTarget(null)}
         />
       )}
 

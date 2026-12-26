@@ -699,12 +699,104 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const uid = firebaseUser.uid;
     try {
       const ref = doc(db, 'users_private', uid);
-      const safePatch: Record<string, unknown> = { ...patch, updatedAt: serverTimestamp() };
-      delete safePatch.uid;
+
+      const STRING_CAPS: Record<string, number> = {
+        email: 160,
+        phone: 30,
+        lockChatPinHash: 128,
+        appLockPinHash: 128,
+        avatarStyle: 40,
+        payoutQrUrl: 180000,
+        payoutUpiId: 100,
+        hiddenCommentWords: 500,
+        birthday: 20,
+        deletionRequestedAt: 40,
+        sleepStart: 10,
+        sleepEnd: 10,
+      };
+      const LIST_CAPS: Record<string, number> = {
+        adTopics: 30,
+        searchHistory: 50,
+        hideStoryFromIds: 200,
+        blockCommentsFromIds: 200,
+        blockedIds: 200,
+        restrictedIds: 200,
+        mutedIds: 200,
+        closeFriendsIds: 200,
+        savedPostIds: 300,
+        repostedPostIds: 300,
+        savedAudioIds: 100,
+        savedReelIds: 200,
+        repostedReelIds: 200,
+        watchedReelIds: 100,
+        savedReelFolders: 15,
+        savedPaymentMethods: 10,
+      };
+      const ALLOWED_KEYS = new Set([
+        'email', 'phone', 'lockChatPinHash', 'language', 'theme', 'createdAt',
+        'lastSeenPrivacy', 'readReceiptsEnabled', 'twoFactorEnabled',
+        'savedLoginEnabled', 'passkeyEnabled', 'crossShareStories', 'crossShareReels',
+        'crossSharePosts', 'syncProfilePic', 'syncMemories', 'syncMediaDevices',
+        'crossFriendsDiscovery', 'avatarStyle',
+        'blockedIds', 'restrictedIds', 'mutedIds', 'closeFriendsIds', 'savedPostIds', 'repostedPostIds',
+        'savedAudioIds', 'savedReelIds', 'repostedReelIds',
+        'permCamera', 'permContacts', 'permLocation', 'permMicrophone', 'permNotifications', 'permPhotos',
+        'dailyTimeLimitMinutes', 'earlyAccessEnabled', 'tabletModePref', 'tvModePref',
+        'watchedReelIds', 'savedReelFolders', 'appLockEnabled', 'appLockPinHash', 'appLockBiometric',
+        'payoutQrUrl', 'payoutUpiId', 'lastReadMap', 'hideLikeCounts', 'showActivityStatus',
+        'allowStoryReplies', 'allowComments', 'saveStoriesToArchive', 'highQualityUploads',
+        'dataSaverMode', 'sensitiveContentFilter', 'autoTranslateMessages', 'mentionsPrivacy',
+        'hiddenCommentWords',
+        'birthday', 'loginAlertsEnabled', 'offStarkarActivity', 'adTopics', 'personalizedAds',
+        'savedPaymentMethods', 'accountDeactivated', 'deletionRequestedAt',
+        'pushNotifications', 'pauseAllNotifications', 'sleepModeEnabled', 'sleepStart', 'sleepEnd',
+        'breakReminderMinutes', 'notifPosts', 'notifStories', 'notifComments', 'notifFollowers',
+        'notifMessages', 'notifCalls', 'notifLiveReels', 'notifBirthdays',
+        'hideStoryFromIds', 'storySharingEnabled', 'locationSharingEnabled',
+        'whoCanMessage', 'messageRequestsEnabled', 'whoCanAddToGroup', 'whoCanTag', 'manualTagApproval',
+        'blockCommentsFromIds', 'filterOffensiveComments', 'limitNonFollowers',
+        'suggestedContentPref', 'cellularDataMode', 'textSizePref', 'captionsEnabled',
+        'saveOriginalPhotos', 'searchHistory',
+      ]);
+
+      const sanitizeEntry = (key: string, val: unknown): unknown => {
+        if (val === undefined || val === null) return undefined;
+        // Preserve Firestore FieldValue sentinels (e.g., arrayUnion, arrayRemove, serverTimestamp)
+        if (
+          typeof val === 'object' &&
+          !Array.isArray(val) &&
+          ('_methodName' in (val as Record<string, unknown>) ||
+            typeof (val as { isEqual?: unknown }).isEqual === 'function')
+        ) {
+          return val;
+        }
+        if (key in STRING_CAPS && typeof val === 'string') {
+          return val.slice(0, STRING_CAPS[key]);
+        }
+        if (key in LIST_CAPS && Array.isArray(val)) {
+          return val.slice(0, LIST_CAPS[key]);
+        }
+        if (key === 'lastReadMap' && typeof val === 'object' && !Array.isArray(val)) {
+          const entries = Object.entries(val as Record<string, number>)
+            .filter(([, ts]) => typeof ts === 'number' && Number.isFinite(ts))
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 100);
+          return Object.fromEntries(entries);
+        }
+        return val;
+      };
+
+      const safePatch: Record<string, unknown> = { updatedAt: serverTimestamp() };
+      for (const [k, v] of Object.entries(patch)) {
+        if (!ALLOWED_KEYS.has(k)) continue;
+        const cleanVal = sanitizeEntry(k, v);
+        if (cleanVal !== undefined) {
+          safePatch[k] = cleanVal;
+        }
+      }
 
       if (!privateData) {
-        // Document does not exist yet: write full valid document
-        const initialDoc = {
+        const initialDoc: Record<string, unknown> = {
           uid,
           email: (firebaseUser.email?.endsWith('@phone.starkar.app') ? '' : firebaseUser.email || '').slice(0, 160),
           phone: (firebaseUser.phoneNumber || '').slice(0, 30),
@@ -725,10 +817,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       } else {
         try {
           await updateDoc(ref, safePatch);
-        } catch (upErr: unknown) {
-          // If updateDoc fails because doc was missing or partial update constraint, fallback to complete merge
-          const fallbackDoc = {
-            ...(privateData || {}),
+        } catch {
+          const sanitizedExisting: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(privateData as unknown as Record<string, unknown>)) {
+            if (!ALLOWED_KEYS.has(k)) continue;
+            const cleanVal = sanitizeEntry(k, v);
+            if (cleanVal !== undefined) {
+              sanitizedExisting[k] = cleanVal;
+            }
+          }
+          const fallbackDoc: Record<string, unknown> = {
+            ...sanitizedExisting,
             email: (firebaseUser.email?.endsWith('@phone.starkar.app') ? '' : firebaseUser.email || '').slice(0, 160),
             phone: (firebaseUser.phoneNumber || '').slice(0, 30),
             language: privateData?.language || language,

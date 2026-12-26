@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bookmark,
-  Download,
   Edit2,
   FolderPlus,
   Heart,
@@ -16,8 +15,6 @@ import {
   Pause,
   Play,
   Plus,
-  Repeat2,
-  Send,
   Square,
   ThumbsDown,
   Trash2,
@@ -43,10 +40,12 @@ import {
 } from 'firebase/firestore';
 import { useAuth } from '../contexts/AuthContext';
 import { OperationType, db, handleFirestoreError } from '../lib/firebase';
-import { formatCompactNumber } from '../lib/media';
+import { formatCompactNumber, isVideoMedia } from '../lib/media';
 import { recordUniqueView } from '../lib/views';
 import type { CommentItem, Reel } from '../lib/types';
 import { Avatar, GoldenStarBadge } from './BrandMark';
+import { LikesViewsModal } from './LikesViewsModal';
+import { ReelMediaPlayer } from './ReelMediaPlayer';
 import { ShareSheetModal } from './ShareSheetModal';
 
 interface ReelsViewProps {
@@ -81,6 +80,7 @@ export function ReelsView({ onOpenComposer, onViewProfile, onBack }: ReelsViewPr
 
   const [activeIndex, setActiveIndex] = useState(0);
   const [isPaused, setIsPaused] = useState(false);
+  const [isMuted, setIsMuted] = useState(false);
   const [playbackSpeed, setPlaybackSpeed] = useState<1 | 1.5 | 2>(1);
   const [progress, setProgress] = useState(10);
 
@@ -94,7 +94,7 @@ export function ReelsView({ onOpenComposer, onViewProfile, onBack }: ReelsViewPr
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
 
-  // History, Folder Save, AI Dub, More sheets
+  // History, Folder Save, AI Dub, More, LikesViews sheets
   const [showHistorySheet, setShowHistorySheet] = useState(false);
   const [folderSheetReel, setFolderSheetReel] = useState<Reel | null>(null);
   const [newFolderName, setNewFolderName] = useState('');
@@ -104,10 +104,9 @@ export function ReelsView({ onOpenComposer, onViewProfile, onBack }: ReelsViewPr
   const [dubResult, setDubResult] = useState<{ dubbedScript: string; voiceStyle: string } | null>(null);
   const [moreReel, setMoreReel] = useState<Reel | null>(null);
   const [shareReel, setShareReel] = useState<Reel | null>(null);
+  const [likesViewsReel, setLikesViewsReel] = useState<Reel | null>(null);
   const [toast, setToast] = useState('');
   const [heartBurstId, setHeartBurstId] = useState<string | null>(null);
-  const lastTapRef = useRef<{ id: string; time: number } | null>(null);
-  const tapTimerRef = useRef<number | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   const showToast = (msg: string) => {
@@ -183,17 +182,22 @@ export function ReelsView({ onOpenComposer, onViewProfile, onBack }: ReelsViewPr
       .catch(() => {});
   }, [profile]);
 
-  // Playback progress animation respecting Pause (#8) and 2x Speed (#17)
+  // Playback progress animation for image-only reels without duration media element
+  const activeReel = reels[activeIndex] || null;
   useEffect(() => {
-    if (reels.length === 0 || isPaused) return;
+    if (!activeReel || isPaused) return;
+    if (isVideoMedia(activeReel.mediaUrl, activeReel.mediaType) || activeReel.audioUrl || activeReel.audioTrack) {
+      return;
+    }
+    const durSec = activeReel.durationSeconds && activeReel.durationSeconds > 0 ? activeReel.durationSeconds : 15;
+    const stepPct = (200 / (durSec * 1000)) * 100 * playbackSpeed;
     const timer = window.setInterval(() => {
-      setProgress((prev) => (prev >= 100 ? 0 : prev + 1.4 * playbackSpeed));
+      setProgress((prev) => (prev >= 100 ? 0 : prev + stepPct));
     }, 200);
     return () => window.clearInterval(timer);
-  }, [activeIndex, reels.length, isPaused, playbackSpeed]);
+  }, [activeReel, isPaused, playbackSpeed]);
 
   // Reset progress & record Reels History (#9) when switching active reel
-  const activeReel = reels[activeIndex] || null;
   useEffect(() => {
     if (!activeReel || !profile) return;
     setProgress(4);
@@ -465,6 +469,14 @@ export function ReelsView({ onOpenComposer, onViewProfile, onBack }: ReelsViewPr
     showToast(added ? `Saved in "${cleanName}"` : `Removed from "${cleanName}"`);
   };
 
+  const handleToggleSaveReel = async (reel: Reel) => {
+    const current = privateData?.savedReelIds || [];
+    const exists = current.includes(reel.id);
+    const next = exists ? current.filter((id) => id !== reel.id) : [reel.id, ...current].slice(0, 200);
+    await updatePrivatePrefs({ savedReelIds: next });
+    showToast(exists ? 'Removed from saved' : 'Reel saved!');
+  };
+
   const handleToggleRepostReel = async (reel: Reel) => {
     const current = privateData?.repostedReelIds || [];
     const exists = current.includes(reel.id);
@@ -658,13 +670,20 @@ export function ReelsView({ onOpenComposer, onViewProfile, onBack }: ReelsViewPr
 
   if (loading) {
     return (
-      <div className="max-w-md mx-auto h-[82vh] sm:my-4 rounded-none sm:rounded-3xl bg-neutral-900 animate-pulse" />
+      <div className="w-full lg:max-w-[460px] mx-auto h-[100dvh] bg-neutral-900 animate-pulse" />
     );
   }
 
   if (reels.length === 0) {
     return (
       <div className="max-w-xl mx-auto px-4 py-16 text-center space-y-4">
+        <div className="flex justify-start">
+          {onBack && (
+            <button onClick={onBack} aria-label="Back" className="p-2 rounded-full hover:bg-neutral-200 dark:hover:bg-neutral-800">
+              <ArrowLeft className="w-5 h-5" />
+            </button>
+          )}
+        </div>
         <h1 className="font-display text-4xl font-semibold">STARKAR Reels</h1>
         <p className="text-sm text-neutral-500">
           No reels published yet. Create your first vertical reel with audio, hashtags, and location.
@@ -681,15 +700,15 @@ export function ReelsView({ onOpenComposer, onViewProfile, onBack }: ReelsViewPr
   }
 
   return (
-    <div className="relative max-w-[440px] mx-auto h-[calc(100vh-8rem)] sm:h-[86vh] sm:my-4 bg-[#050507] sm:rounded-[28px] overflow-hidden shadow-2xl border border-neutral-800/70">
+    <div className="relative w-full lg:max-w-[460px] mx-auto h-[100dvh] bg-[#050507] overflow-hidden shadow-2xl lg:border-x lg:border-neutral-800/70">
       {toast && (
         <div className="absolute top-16 left-1/2 -translate-x-1/2 z-40 px-3.5 py-1.5 rounded-full bg-black/85 text-white border border-white/15 text-[11px] font-medium whitespace-nowrap">
           {toast}
         </div>
       )}
 
-      {/* Top Overlay Header with 2x Speed (#17), History (#9), and + */}
-      <div className="absolute top-0 inset-x-0 z-20 flex items-center justify-between px-3 py-3 bg-gradient-to-b from-black/75 to-transparent text-white">
+      {/* Clean Fullscreen Top Bar: Back, Title, Speed, History, Create */}
+      <div className="safe-top absolute top-0 inset-x-0 z-20 flex items-center justify-between px-3 py-3 bg-gradient-to-b from-black/75 to-transparent text-white">
         <div className="flex items-center gap-2 min-w-0">
           {onBack && (
             <button onClick={onBack} aria-label="Back" className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-white/10">
@@ -700,14 +719,14 @@ export function ReelsView({ onOpenComposer, onViewProfile, onBack }: ReelsViewPr
             {activeReel?.hashtags?.[0] ? `#${activeReel.hashtags[0]}` : activeReel?.location || 'Reels'}
           </span>
         </div>
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1.5">
           <button
             onClick={() => setPlaybackSpeed((s) => (s === 1 ? 1.5 : s === 1.5 ? 2 : 1))}
-            title="Playback speed"
+            title="Reel Speed"
             className={`px-2.5 h-8 rounded-full text-[11px] font-bold border transition-colors ${
               playbackSpeed > 1
                 ? 'bg-[#C9A24B] text-[#09090B] border-[#C9A24B]'
-                : 'bg-black/40 text-white border-white/25'
+                : 'bg-black/45 text-white border-white/25'
             }`}
           >
             {playbackSpeed}x
@@ -716,14 +735,14 @@ export function ReelsView({ onOpenComposer, onViewProfile, onBack }: ReelsViewPr
             onClick={() => setShowHistorySheet(true)}
             aria-label="Watched reels history"
             title="Watch History"
-            className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-white/15"
+            className="w-8 h-8 rounded-full bg-black/45 border border-white/15 flex items-center justify-center hover:bg-white/15"
           >
             <History className="w-4 h-4" />
           </button>
           <button
             onClick={() => onOpenComposer('reel')}
             aria-label="Create new reel"
-            className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-white/15"
+            className="w-8 h-8 rounded-full bg-black/45 border border-white/15 flex items-center justify-center hover:bg-white/15"
           >
             <Plus className="w-5 h-5" />
           </button>
@@ -735,41 +754,36 @@ export function ReelsView({ onOpenComposer, onViewProfile, onBack }: ReelsViewPr
         {reels.map((reel, idx) => {
           const liked = likedIds.has(reel.id);
           const disliked = dislikedIds.has(reel.id);
-          const saved = savedReelIds.has(reel.id);
-          const reposted = repostedReelIds.has(reel.id);
           const isOwner = profile?.uid === reel.authorId;
           const isFollowing = followingIds.has(reel.authorId);
 
           return (
             <div key={reel.id} className="relative h-full w-full snap-start snap-always overflow-hidden bg-black">
-              <img
-                src={reel.mediaUrl}
-                alt={reel.caption}
-                referrerPolicy="no-referrer"
-                onClick={() => {
-                  const now = Date.now();
-                  if (lastTapRef.current && lastTapRef.current.id === reel.id && now - lastTapRef.current.time < 280) {
-                    if (tapTimerRef.current) {
-                      window.clearTimeout(tapTimerRef.current);
-                      tapTimerRef.current = null;
-                    }
-                    lastTapRef.current = null;
-                    setHeartBurstId(reel.id);
-                    window.setTimeout(() => setHeartBurstId((cur) => (cur === reel.id ? null : cur)), 750);
-                    if (!liked) {
-                      void handleToggleLike(reel);
-                    }
-                    return;
-                  }
-                  lastTapRef.current = { id: reel.id, time: now };
-                  tapTimerRef.current = window.setTimeout(() => {
-                    setIsPaused((p) => !p);
-                    tapTimerRef.current = null;
-                  }, 260);
+              <ReelMediaPlayer
+                mediaUrl={reel.mediaUrl}
+                coverUrl={reel.coverUrl}
+                mediaType={reel.mediaType}
+                audioUrl={reel.audioUrl}
+                audioTrack={reel.audioTrack}
+                audioTrackId={reel.audioTrackId}
+                durationSeconds={reel.durationSeconds}
+                playbackRate={playbackSpeed}
+                isActive={idx === activeIndex}
+                isPaused={isPaused}
+                isMuted={isMuted}
+                onChangeMuted={setIsMuted}
+                onTapSurface={() => setIsPaused((p) => !p)}
+                onDoubleTapSurface={() => {
+                  setHeartBurstId(reel.id);
+                  window.setTimeout(() => setHeartBurstId((cur) => (cur === reel.id ? null : cur)), 750);
+                  if (!liked) void handleToggleLike(reel);
                 }}
-                className="w-full h-full object-cover cursor-pointer select-none"
+                onProgress={(pct) => {
+                  if (idx === activeIndex && pct >= 0) setProgress(pct);
+                }}
+                soundButtonClassName="absolute top-14 right-3 z-20 w-9 h-9 rounded-full bg-black/60 backdrop-blur-sm border border-white/25 text-white flex items-center justify-center hover:bg-black/80 transition-colors"
               />
-              <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/10 to-black/35 pointer-events-none" />
+              <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-transparent to-black/35 pointer-events-none" />
 
               {heartBurstId === reel.id && (
                 <div className="absolute inset-0 z-20 flex items-center justify-center pointer-events-none">
@@ -777,7 +791,6 @@ export function ReelsView({ onOpenComposer, onViewProfile, onBack }: ReelsViewPr
                 </div>
               )}
 
-              {/* Proper Center Pause Indicator (#8) */}
               {isPaused && idx === activeIndex && (
                 <button
                   onClick={() => setIsPaused(false)}
@@ -790,70 +803,48 @@ export function ReelsView({ onOpenComposer, onViewProfile, onBack }: ReelsViewPr
                 </button>
               )}
 
-              {/* Right Action Stack */}
-              <div className="absolute right-2.5 bottom-24 z-10 flex flex-col items-center gap-3 text-white">
-                <button onClick={() => handleToggleLike(reel)} className="flex flex-col items-center gap-0.5">
-                  <Heart className={`w-6 h-6 drop-shadow ${liked ? 'text-[#E7C97A] fill-[#E7C97A]' : ''}`} />
-                  {!privateData?.hideLikeCounts && (
-                    <span className="text-[10px] font-semibold tabular-nums">{formatCompactNumber(reel.likesCount)}</span>
-                  )}
-                </button>
+              {/* Cleaned Right Action Stack: ONLY Like (+ clickable Like text), Dislike, Comment, Share, 3-Dot */}
+              <div className="absolute right-3 bottom-16 z-20 flex flex-col items-center gap-4 text-white">
+                <div className="flex flex-col items-center gap-0.5">
+                  <button onClick={() => handleToggleLike(reel)} aria-label="Like reel" className="p-0.5">
+                    <Heart className={`w-7 h-7 drop-shadow ${liked ? 'text-[#E7C97A] fill-[#E7C97A]' : ''}`} />
+                  </button>
+                  <button
+                    onClick={() => setLikesViewsReel(reel)}
+                    title="View Likes & Views"
+                    className="text-[11px] font-semibold tabular-nums hover:text-[#E7C97A]"
+                  >
+                    Like{!privateData?.hideLikeCounts ? ` · ${formatCompactNumber(reel.likesCount)}` : ''}
+                  </button>
+                </div>
 
-                {/* #3 Dislike Button */}
                 <button onClick={() => handleToggleDislike(reel)} className="flex flex-col items-center gap-0.5" title="Dislike">
-                  <ThumbsDown className={`w-5 h-5 drop-shadow ${disliked ? 'text-red-400 fill-red-400' : ''}`} />
+                  <ThumbsDown className={`w-6 h-6 drop-shadow ${disliked ? 'text-red-400 fill-red-400' : ''}`} />
                   <span className="text-[10px] tabular-nums">{formatCompactNumber(reel.dislikesCount || 0)}</span>
                 </button>
 
-                <button onClick={() => setCommentsOpenReel(reel)} className="flex flex-col items-center gap-0.5">
-                  <MessageCircle className="w-6 h-6 drop-shadow" />
-                  <span className="text-[10px] font-semibold tabular-nums">{formatCompactNumber(reel.commentsCount)}</span>
+                <button onClick={() => setCommentsOpenReel(reel)} className="flex flex-col items-center gap-0.5" aria-label="Comments">
+                  <MessageCircle className="w-7 h-7 drop-shadow" />
+                  <span className="text-[11px] font-semibold tabular-nums">{formatCompactNumber(reel.commentsCount)}</span>
                 </button>
 
-                <button onClick={() => handleToggleRepostReel(reel)} className="flex flex-col items-center gap-0.5">
-                  <Repeat2 className={`w-6 h-6 drop-shadow ${reposted ? 'text-[#E7C97A]' : ''}`} />
-                  <span className="text-[10px] font-semibold tabular-nums">{formatCompactNumber(reel.sharesCount)}</span>
-                </button>
-
-                {/* Paper-plane Share Sheet button */}
                 <button
                   onClick={() => setShareReel(reel)}
                   className="flex flex-col items-center gap-0.5"
                   aria-label="Share reel"
-                  title="Share reel"
+                  title="Share, Save & Download"
                 >
-                  <Send className="w-5 h-5 drop-shadow -rotate-12" />
+                  <ShareIconShim />
+                  <span className="text-[10px]">Share</span>
                 </button>
 
-                {/* #4 Clean Watermark-free Download */}
-                <button onClick={() => handleDownloadClean(reel)} aria-label="Download without watermark" title="Download (No Watermark)">
-                  <Download className="w-5 h-5 drop-shadow" />
-                </button>
-
-                {/* #18 Save into Folder */}
-                <button onClick={() => setFolderSheetReel(reel)} aria-label="Save to folder" title="Save to Folder">
-                  <Bookmark className={`w-5 h-5 drop-shadow ${saved ? 'text-[#E7C97A] fill-[#E7C97A]' : ''}`} />
-                </button>
-
-                {/* #19 AI Voice Dub */}
-                <button
-                  onClick={() => {
-                    setDubReel(reel);
-                    setDubResult(null);
-                  }}
-                  aria-label="AI Voice Dub"
-                  title="AI Voice Dub"
-                >
-                  <Languages className="w-5 h-5 text-[#E7C97A] drop-shadow" />
-                </button>
-
-                <button onClick={() => setMoreReel(reel)} aria-label="More options">
-                  <MoreHorizontal className="w-5 h-5 drop-shadow" />
+                <button onClick={() => setMoreReel(reel)} aria-label="More options" title="More options (Translate & Folders)">
+                  <MoreHorizontal className="w-6 h-6 drop-shadow" />
                 </button>
               </div>
 
-              {/* Bottom Info + Follow + Explicit Pause/Play Button */}
-              <div className="absolute left-4 right-14 bottom-20 z-10 text-white space-y-2">
+              {/* Bottom Info + Follow + Reel Pause/Play */}
+              <div className="absolute left-4 right-20 bottom-5 z-10 text-white space-y-2">
                 <div className="flex items-center gap-2">
                   <button onClick={() => onViewProfile(reel.authorId)} className="flex items-center gap-2 min-w-0">
                     <Avatar src={reel.authorAvatarUrl} name={reel.authorDisplayName} size="sm" />
@@ -877,13 +868,13 @@ export function ReelsView({ onOpenComposer, onViewProfile, onBack }: ReelsViewPr
                 <div className="flex flex-wrap items-center gap-2.5 text-[11px] text-[#E7C97A]">
                   <button
                     onClick={() => setIsPaused((p) => !p)}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-black/55 border border-white/20 text-white text-[10px] font-medium"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-black/55 border border-white/20 text-white text-[10px] font-medium"
                   >
                     {isPaused ? <Play className="w-3 h-3 fill-white" /> : <Pause className="w-3 h-3" />}
-                    {isPaused ? 'Paused' : 'Pause'}
+                    {isPaused ? 'Play' : 'Pause'}
                   </button>
                   {reel.audioTrack && (
-                    <span className="inline-flex items-center gap-1 truncate max-w-[160px]">
+                    <span className="inline-flex items-center gap-1 truncate max-w-[170px]">
                       <Music2 className="w-3 h-3 shrink-0" />
                       {reel.audioTrack}
                     </span>
@@ -897,45 +888,14 @@ export function ReelsView({ onOpenComposer, onViewProfile, onBack }: ReelsViewPr
                 </div>
               </div>
 
-              {/* Progress bar */}
-              <div className="absolute bottom-[62px] inset-x-0 h-[2px] bg-white/20 z-20">
+              {/* Progress bar flush at bottom */}
+              <div className="absolute bottom-0 inset-x-0 h-[3px] bg-white/20 z-20">
                 <div className="h-full bg-[#E7C97A] transition-all duration-150" style={{ width: idx === activeIndex ? `${progress}%` : '0%' }} />
               </div>
             </div>
           );
         })}
       </div>
-
-      {/* Pinned Bottom Comment Bar */}
-      <form
-        onSubmit={(e) => handleAddComment(e, activeReel)}
-        className="absolute bottom-0 inset-x-0 z-20 px-3 py-2.5 bg-[#0A0B0E]/95 border-t border-white/10"
-      >
-        <div className="flex items-center gap-2 px-3.5 h-10 rounded-full bg-[#1B1D22]">
-          <input
-            value={commentInput}
-            onChange={(e) => setCommentInput(e.target.value)}
-            placeholder="Add comment..."
-            maxLength={500}
-            className="flex-1 bg-transparent text-xs text-white placeholder:text-neutral-400 focus:outline-none"
-          />
-          <button
-            type="button"
-            onClick={() => {
-              if (activeReel) setCommentsOpenReel(activeReel);
-            }}
-            title="Voice note comment"
-            className="text-neutral-300 hover:text-[#E7C97A]"
-          >
-            <Mic className="w-4 h-4" />
-          </button>
-          {commentInput.trim() && (
-            <button type="submit" className="text-xs font-semibold text-[#E7C97A]">
-              Post
-            </button>
-          )}
-        </div>
-      </form>
 
       {/* Comments Sheet with Edit (#6) + Voice Note (#13) */}
       {commentsOpenReel && (
@@ -1040,7 +1000,11 @@ export function ReelsView({ onOpenComposer, onViewProfile, onBack }: ReelsViewPr
               <div className="grid grid-cols-3 gap-2">
                 {watchedReels.map((r) => (
                   <button key={r.id} onClick={() => jumpToReel(r.id)} className="aspect-[3/4] rounded-xl overflow-hidden bg-black relative">
-                    <img src={r.mediaUrl} alt={r.caption} referrerPolicy="no-referrer" className="w-full h-full object-cover" />
+                    {isVideoMedia(r.mediaUrl, r.mediaType) && !r.coverUrl ? (
+                      <video src={r.mediaUrl} muted playsInline preload="metadata" className="w-full h-full object-cover" />
+                    ) : (
+                      <img src={r.coverUrl || r.mediaUrl} alt={r.caption} referrerPolicy="no-referrer" className="w-full h-full object-cover" />
+                    )}
                     <div className="absolute bottom-1 left-1 right-1 text-[10px] text-white truncate bg-black/60 px-1.5 py-0.5 rounded">
                       @{r.authorUsername}
                     </div>
@@ -1155,18 +1119,39 @@ export function ReelsView({ onOpenComposer, onViewProfile, onBack }: ReelsViewPr
         </div>
       )}
 
-      {/* More Options Sheet */}
+      {/* More Options Sheet (3-Dot Menu with Translate/Dub, Save to Folder, Share, Download) */}
       {moreReel && (
-        <div className="absolute inset-0 z-40 bg-black/65 flex items-end">
-          <div className="w-full rounded-t-3xl bg-[#16171B] text-white p-5 space-y-2 border-t border-white/10">
+        <div className="absolute inset-0 z-40 bg-black/65 flex items-end" onClick={() => setMoreReel(null)}>
+          <div onClick={(e) => e.stopPropagation()} className="w-full rounded-t-3xl bg-[#16171B] text-white p-5 space-y-2 border-t border-white/10">
+            <button
+              onClick={() => {
+                setDubReel(moreReel);
+                setDubResult(null);
+                setMoreReel(null);
+              }}
+              className="w-full py-3 rounded-xl bg-white/5 text-sm font-medium hover:bg-white/10 flex items-center justify-center gap-2 text-[#E7C97A]"
+            >
+              <Languages className="w-4 h-4" />
+              Translate / AI Voice Dub
+            </button>
+            <button
+              onClick={() => {
+                setFolderSheetReel(moreReel);
+                setMoreReel(null);
+              }}
+              className="w-full py-3 rounded-xl bg-white/5 text-sm font-medium hover:bg-white/10 flex items-center justify-center gap-2"
+            >
+              <Bookmark className="w-4 h-4" />
+              Save to Folder
+            </button>
+            <button onClick={() => { setLikesViewsReel(moreReel); setMoreReel(null); }} className="w-full py-3 rounded-xl bg-white/5 text-sm font-medium hover:bg-white/10">
+              View Likes & Views
+            </button>
             <button onClick={() => { setShareReel(moreReel); setMoreReel(null); }} className="w-full py-3 rounded-xl bg-white/5 text-sm font-medium hover:bg-white/10">
-              Share to friends / WhatsApp / Story
+              Share / Save / Download
             </button>
             <button onClick={() => { handleShareReel(moreReel); setMoreReel(null); }} className="w-full py-3 rounded-xl bg-white/5 text-sm font-medium hover:bg-white/10">
               Copy Reel link
-            </button>
-            <button onClick={() => { handleDownloadClean(moreReel); setMoreReel(null); }} className="w-full py-3 rounded-xl bg-white/5 text-sm font-medium hover:bg-white/10">
-              Download without watermark
             </button>
             <button onClick={() => { onViewProfile(moreReel.authorId); setMoreReel(null); }} className="w-full py-3 rounded-xl bg-white/5 text-sm font-medium hover:bg-white/10">
               View creator profile
@@ -1181,7 +1166,22 @@ export function ReelsView({ onOpenComposer, onViewProfile, onBack }: ReelsViewPr
         </div>
       )}
 
-      {/* Share Sheet Modal */}
+      {/* Likes & Views Modal */}
+      {likesViewsReel && (
+        <LikesViewsModal
+          entityType="reels"
+          entityId={likesViewsReel.id}
+          likesCount={likesViewsReel.likesCount}
+          viewsCount={likesViewsReel.viewsCount}
+          onViewProfile={(uid) => {
+            setLikesViewsReel(null);
+            onViewProfile(uid);
+          }}
+          onClose={() => setLikesViewsReel(null)}
+        />
+      )}
+
+      {/* Share Sheet Modal (Includes Save & Download) */}
       {shareReel && (
         <ShareSheetModal
           item={{
@@ -1191,8 +1191,10 @@ export function ReelsView({ onOpenComposer, onViewProfile, onBack }: ReelsViewPr
             caption: shareReel.caption,
             mediaUrl: shareReel.mediaUrl,
             coverUrl: shareReel.coverUrl,
-            mediaType: shareReel.mediaType,
+            mediaType: shareReel.mediaType || (isVideoMedia(shareReel.mediaUrl) ? 'video' : 'image'),
           }}
+          isSaved={savedReelIds.has(shareReel.id)}
+          onToggleSave={() => handleToggleSaveReel(shareReel)}
           isReposted={repostedReelIds.has(shareReel.id)}
           onToggleRepost={() => handleToggleRepostReel(shareReel)}
           onDownload={() => handleDownloadClean(shareReel)}
@@ -1201,5 +1203,14 @@ export function ReelsView({ onOpenComposer, onViewProfile, onBack }: ReelsViewPr
         />
       )}
     </div>
+  );
+}
+
+function ShareIconShim() {
+  return (
+    <svg viewBox="0 0 24 24" className="w-6 h-6 drop-shadow" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+      <line x1="22" y1="2" x2="11" y2="13" />
+      <polygon points="22 2 15 22 11 13 2 9 22 2" />
+    </svg>
   );
 }

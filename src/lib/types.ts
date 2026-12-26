@@ -205,6 +205,9 @@ export interface Reel {
   coverUrl?: string;
   mediaType: 'image' | 'video';
   audioTrack?: string;
+  audioUrl?: string;
+  audioTrackId?: string;
+  durationSeconds?: number;
   location?: string;
   taggedPeople?: string;
   pollQuestion?: string;
@@ -232,9 +235,12 @@ export interface Story {
   authorDisplayName: string;
   authorAvatarUrl?: string;
   authorIsGoldenStar?: boolean;
-  storyType: 'text' | 'photo' | 'poll' | 'question';
+  storyType: 'text' | 'photo' | 'video' | 'poll' | 'question';
   textContent?: string;
   mediaUrl?: string;
+  audioTrack?: string;
+  audioUrl?: string;
+  durationSeconds?: number;
   bgTheme?: 'obsidian' | 'gold' | 'charcoal' | 'velvet';
   pollQuestion?: string;
   pollOptions?: PollOption[];
@@ -282,9 +288,11 @@ export interface ChatMessage {
   replyToId?: string;
   isDeleted: boolean;
   isEdited?: boolean;
+  hiddenForIds?: string[];
   sharedKind?: 'reel' | 'post';
   sharedEntityId?: string;
   sharedMediaUrl?: string;
+  sharedMediaType?: 'image' | 'video';
   sharedAuthorUsername?: string;
   sharedCaption?: string;
   createdAt?: Timestamp | null;

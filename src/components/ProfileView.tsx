@@ -50,9 +50,10 @@ import {
 } from 'firebase/firestore';
 import { useAuth } from '../contexts/AuthContext';
 import { OperationType, db, handleFirestoreError } from '../lib/firebase';
-import { compressImageFile, formatCompactNumber, sanitizeUsername } from '../lib/media';
+import { compressImageFile, formatCompactNumber, isVideoMedia, sanitizeUsername } from '../lib/media';
 import type { NavRoute, Post, PublicProfile, Reel } from '../lib/types';
 import { Avatar, GoldenStarBadge, GoldenStarSvg } from './BrandMark';
+import { FullscreenMediaModal } from './FullscreenMediaModal';
 
 interface ProfileViewProps {
   targetUid?: string | null;
@@ -76,6 +77,8 @@ export function ProfileView({
   const [userReels, setUserReels] = useState<Reel[]>([]);
   const [repostedPosts, setRepostedPosts] = useState<Post[]>([]);
   const [savedPosts, setSavedPosts] = useState<Post[]>([]);
+  const [savedReels, setSavedReels] = useState<Reel[]>([]);
+  const [fullscreenTarget, setFullscreenTarget] = useState<{ reel?: Reel; post?: Post } | null>(null);
   const [activeTab, setActiveTab] = useState<'posts' | 'reels' | 'reposts' | 'saved' | 'tagged'>('posts');
   const [isFollowing, setIsFollowing] = useState(false);
 
@@ -215,6 +218,16 @@ export function ProfileView({
         })
         .catch(() => {});
     }
+    if (isMe && activeTab === 'saved' && privateData?.savedReelIds?.length) {
+      const ids = privateData.savedReelIds.slice(0, 12);
+      Promise.all(ids.map((id) => getDoc(doc(db, 'reels', id))))
+        .then((snaps) => {
+          setSavedReels(
+            snaps.filter((s) => s.exists()).map((s) => ({ id: s.id, ...(s.data() as Omit<Reel, 'id'>) })),
+          );
+        })
+        .catch(() => {});
+    }
     if (isMe && activeTab === 'reposts' && privateData?.repostedPostIds?.length) {
       const ids = privateData.repostedPostIds.slice(0, 12);
       Promise.all(ids.map((id) => getDoc(doc(db, 'posts', id))))
@@ -225,7 +238,7 @@ export function ProfileView({
         })
         .catch(() => {});
     }
-  }, [isMe, activeTab, privateData?.savedPostIds, privateData?.repostedPostIds]);
+  }, [isMe, activeTab, privateData?.savedPostIds, privateData?.savedReelIds, privateData?.repostedPostIds]);
 
   const openFollowList = async (mode: 'followers' | 'following') => {
     if (!viewedProfile) return;
@@ -739,7 +752,7 @@ export function ProfileView({
         })}
       </div>
 
-      {/* Tab Content Grids */}
+      {/* Tab Content Grids — Click any Reel or Post to play in Fullscreen */}
       {activeTab === 'posts' && (
         userPosts.length === 0 ? (
           <div className="py-12 text-center rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111114] space-y-3">
@@ -755,17 +768,34 @@ export function ProfileView({
           </div>
         ) : (
           <div className="grid grid-cols-3 gap-1 sm:gap-2">
-            {userPosts.map((post) => (
-              <div key={post.id} className="relative aspect-square rounded-lg overflow-hidden bg-[#111114] border border-neutral-200 dark:border-neutral-800">
-                {post.mediaUrls?.[0] ? (
-                  <img src={post.mediaUrls[0]} alt={post.caption} referrerPolicy="no-referrer" className="w-full h-full object-cover" />
-                ) : (
-                  <div className="w-full h-full p-3 flex items-center justify-center text-center text-neutral-100">
-                    <p className="font-display text-sm line-clamp-4">{post.caption}</p>
-                  </div>
-                )}
-              </div>
-            ))}
+            {userPosts.map((post) => {
+              const firstUrl = post.mediaUrls?.[0];
+              const isVid = firstUrl && isVideoMedia(firstUrl, post.postType === 'video' ? 'video' : undefined);
+              return (
+                <button
+                  key={post.id}
+                  onClick={() => setFullscreenTarget({ post })}
+                  className="relative aspect-square rounded-lg overflow-hidden bg-[#111114] border border-neutral-200 dark:border-neutral-800 text-left group"
+                >
+                  {firstUrl ? (
+                    isVid ? (
+                      <>
+                        <video src={firstUrl} muted playsInline preload="metadata" className="w-full h-full object-cover" />
+                        <span className="absolute top-2 right-2 w-6 h-6 rounded-full bg-black/65 text-white flex items-center justify-center">
+                          <Play className="w-3 h-3 fill-white ml-0.5" />
+                        </span>
+                      </>
+                    ) : (
+                      <img src={firstUrl} alt={post.caption} referrerPolicy="no-referrer" className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />
+                    )
+                  ) : (
+                    <div className="w-full h-full p-3 flex items-center justify-center text-center text-neutral-100">
+                      <p className="font-display text-sm line-clamp-4">{post.caption}</p>
+                    </div>
+                  )}
+                </button>
+              );
+            })}
           </div>
         )
       )}
@@ -786,16 +816,27 @@ export function ProfileView({
           </div>
         ) : (
           <div className="grid grid-cols-3 gap-1 sm:gap-2">
-            {userReels.map((r) => (
-              <div key={r.id} className="relative aspect-[9/14] rounded-lg overflow-hidden bg-[#09090B] border border-neutral-800">
-                <img src={r.mediaUrl} alt={r.caption} referrerPolicy="no-referrer" className="w-full h-full object-cover" />
-                <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent" />
-                <div className="absolute bottom-2 left-2 text-[11px] text-white font-mono inline-flex items-center gap-1 tabular-nums">
-                  <Play className="w-3 h-3 fill-white" />
-                  {formatCompactNumber(r.viewsCount)}
-                </div>
-              </div>
-            ))}
+            {userReels.map((r) => {
+              const isVid = isVideoMedia(r.mediaUrl, r.mediaType);
+              return (
+                <button
+                  key={r.id}
+                  onClick={() => setFullscreenTarget({ reel: r })}
+                  className="relative aspect-[9/14] rounded-lg overflow-hidden bg-[#09090B] border border-neutral-800 text-left group"
+                >
+                  {isVid && !r.coverUrl ? (
+                    <video src={r.mediaUrl} muted playsInline preload="metadata" className="w-full h-full object-cover" />
+                  ) : (
+                    <img src={r.coverUrl || r.mediaUrl} alt={r.caption} referrerPolicy="no-referrer" className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />
+                  )}
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent" />
+                  <div className="absolute bottom-2 left-2 text-[11px] text-white font-mono inline-flex items-center gap-1 tabular-nums">
+                    <Play className="w-3 h-3 fill-white" />
+                    {formatCompactNumber(r.viewsCount)}
+                  </div>
+                </button>
+              );
+            })}
           </div>
         )
       )}
@@ -807,17 +848,29 @@ export function ProfileView({
           </div>
         ) : (
           <div className="grid grid-cols-3 gap-1 sm:gap-2">
-            {repostedPosts.map((post) => (
-              <div key={post.id} className="relative aspect-square rounded-lg overflow-hidden bg-[#111114] border border-neutral-200 dark:border-neutral-800">
-                {post.mediaUrls?.[0] ? (
-                  <img src={post.mediaUrls[0]} alt={post.caption} referrerPolicy="no-referrer" className="w-full h-full object-cover" />
-                ) : (
-                  <div className="w-full h-full p-3 flex items-center justify-center text-center text-neutral-100">
-                    <p className="font-display text-sm line-clamp-4">{post.caption}</p>
-                  </div>
-                )}
-              </div>
-            ))}
+            {repostedPosts.map((post) => {
+              const firstUrl = post.mediaUrls?.[0];
+              const isVid = firstUrl && isVideoMedia(firstUrl, post.postType === 'video' ? 'video' : undefined);
+              return (
+                <button
+                  key={post.id}
+                  onClick={() => setFullscreenTarget({ post })}
+                  className="relative aspect-square rounded-lg overflow-hidden bg-[#111114] border border-neutral-200 dark:border-neutral-800 text-left"
+                >
+                  {firstUrl ? (
+                    isVid ? (
+                      <video src={firstUrl} muted playsInline preload="metadata" className="w-full h-full object-cover" />
+                    ) : (
+                      <img src={firstUrl} alt={post.caption} referrerPolicy="no-referrer" className="w-full h-full object-cover" />
+                    )
+                  ) : (
+                    <div className="w-full h-full p-3 flex items-center justify-center text-center text-neutral-100">
+                      <p className="font-display text-sm line-clamp-4">{post.caption}</p>
+                    </div>
+                  )}
+                </button>
+              );
+            })}
           </div>
         )
       )}
@@ -843,23 +896,62 @@ export function ProfileView({
             </div>
           )}
 
-          {savedPosts.length === 0 ? (
-            <div className="py-12 text-center rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111114] text-sm text-neutral-500">
-              No saved posts yet.
+          {savedReels.length > 0 && (
+            <div className="space-y-2">
+              <p className="text-xs font-semibold text-neutral-500 px-1">Saved Reels</p>
+              <div className="grid grid-cols-3 gap-1 sm:gap-2">
+                {savedReels.map((r) => (
+                  <button
+                    key={r.id}
+                    onClick={() => setFullscreenTarget({ reel: r })}
+                    className="relative aspect-[9/14] rounded-lg overflow-hidden bg-[#09090B] border border-neutral-800 text-left"
+                  >
+                    {isVideoMedia(r.mediaUrl, r.mediaType) && !r.coverUrl ? (
+                      <video src={r.mediaUrl} muted playsInline preload="metadata" className="w-full h-full object-cover" />
+                    ) : (
+                      <img src={r.coverUrl || r.mediaUrl} alt={r.caption} referrerPolicy="no-referrer" className="w-full h-full object-cover" />
+                    )}
+                    <div className="absolute bottom-2 left-2 text-[11px] text-white font-mono inline-flex items-center gap-1">
+                      <Play className="w-3 h-3 fill-white" />
+                      {formatCompactNumber(r.viewsCount)}
+                    </div>
+                  </button>
+                ))}
+              </div>
             </div>
+          )}
+
+          {savedPosts.length === 0 ? (
+            savedReels.length === 0 && (
+              <div className="py-12 text-center rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111114] text-sm text-neutral-500">
+                No saved posts or reels yet.
+              </div>
+            )
           ) : (
             <div className="grid grid-cols-3 gap-1 sm:gap-2">
-              {savedPosts.map((post) => (
-                <div key={post.id} className="relative aspect-square rounded-lg overflow-hidden bg-[#111114] border border-neutral-200 dark:border-neutral-800">
-                  {post.mediaUrls?.[0] ? (
-                    <img src={post.mediaUrls[0]} alt={post.caption} referrerPolicy="no-referrer" className="w-full h-full object-cover" />
-                  ) : (
-                    <div className="w-full h-full p-3 flex items-center justify-center text-center text-neutral-100">
-                      <p className="font-display text-sm line-clamp-4">{post.caption}</p>
-                    </div>
-                  )}
-                </div>
-              ))}
+              {savedPosts.map((post) => {
+                const firstUrl = post.mediaUrls?.[0];
+                const isVid = firstUrl && isVideoMedia(firstUrl, post.postType === 'video' ? 'video' : undefined);
+                return (
+                  <button
+                    key={post.id}
+                    onClick={() => setFullscreenTarget({ post })}
+                    className="relative aspect-square rounded-lg overflow-hidden bg-[#111114] border border-neutral-200 dark:border-neutral-800 text-left"
+                  >
+                    {firstUrl ? (
+                      isVid ? (
+                        <video src={firstUrl} muted playsInline preload="metadata" className="w-full h-full object-cover" />
+                      ) : (
+                        <img src={firstUrl} alt={post.caption} referrerPolicy="no-referrer" className="w-full h-full object-cover" />
+                      )
+                    ) : (
+                      <div className="w-full h-full p-3 flex items-center justify-center text-center text-neutral-100">
+                        <p className="font-display text-sm line-clamp-4">{post.caption}</p>
+                      </div>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>
@@ -1313,6 +1405,24 @@ export function ProfileView({
             )}
           </div>
         </div>
+      )}
+
+      {fullscreenTarget && (
+        <FullscreenMediaModal
+          initialReel={fullscreenTarget.reel || null}
+          initialPost={fullscreenTarget.post || null}
+          onDeleted={(kind, id) => {
+            if (kind === 'reel') {
+              setUserReels((prev) => prev.filter((r) => r.id !== id));
+              setSavedReels((prev) => prev.filter((r) => r.id !== id));
+            } else {
+              setUserPosts((prev) => prev.filter((p) => p.id !== id));
+              setSavedPosts((prev) => prev.filter((p) => p.id !== id));
+              setRepostedPosts((prev) => prev.filter((p) => p.id !== id));
+            }
+          }}
+          onClose={() => setFullscreenTarget(null)}
+        />
       )}
 
       {toast && (

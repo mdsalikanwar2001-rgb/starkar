@@ -150,8 +150,13 @@ export function AppShell({
       </aside>
 
       {/* Main Content Area */}
-      <div className="flex-1 flex flex-col min-w-0 max-w-full h-auto overflow-x-clip pb-[calc(4.5rem+env(safe-area-inset-bottom,0px))] lg:pb-0">
+      <div
+        className={`flex-1 flex flex-col min-w-0 max-w-full h-auto overflow-x-clip ${
+          activeRoute === 'reels' ? 'pb-0' : 'pb-[calc(4.5rem+env(safe-area-inset-bottom,0px))] lg:pb-0'
+        }`}
+      >
         {/* Mobile Compact Top Header */}
+        {activeRoute !== 'reels' && (
         <header className="safe-top lg:hidden sticky top-0 z-30 min-h-14 px-4 bg-white/90 dark:bg-[#0B0B0E]/90 backdrop-blur-md border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between">
           <button onClick={() => onNavigate('feed')} className="shrink-0">
             <BrandLogo size="sm" />
@@ -204,11 +209,13 @@ export function AppShell({
             </button>
           </div>
         </header>
+        )}
 
         <main className="flex-1 w-full">{children}</main>
       </div>
 
       {/* Mobile Bottom Navigation */}
+      {activeRoute !== 'reels' && (
       <nav className="safe-bottom lg:hidden fixed bottom-0 left-0 right-0 z-40 min-h-16 bg-white/95 dark:bg-[#0B0B0E]/95 backdrop-blur-md border-t border-neutral-200 dark:border-neutral-800 grid grid-cols-6 items-center px-1 pt-1">
         {[
           { id: 'feed' as NavRoute, label: t('home'), icon: Home },
@@ -234,6 +241,7 @@ export function AppShell({
           );
         })}
       </nav>
+      )}
     </div>
   );
 }

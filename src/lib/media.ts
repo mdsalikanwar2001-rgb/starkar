@@ -43,6 +43,90 @@ export async function compressImageFile(file: File, maxDimension = 960, quality 
   });
 }
 
+export function isVideoMedia(url?: string, explicitType?: string): boolean {
+  if (explicitType === 'video') return true;
+  if (!url) return false;
+  const lower = url.toLowerCase();
+  if (lower.startsWith('data:video/')) return true;
+  const clean = lower.split('?')[0];
+  return (
+    clean.endsWith('.mp4') ||
+    clean.endsWith('.mov') ||
+    clean.endsWith('.webm') ||
+    clean.endsWith('.m4v') ||
+    clean.endsWith('.mkv') ||
+    clean.endsWith('.avi')
+  );
+}
+
+export async function extractVideoThumbnail(file: File): Promise<string> {
+  return new Promise((resolve) => {
+    const objectUrl = URL.createObjectURL(file);
+    const video = document.createElement('video');
+    let settled = false;
+    const finish = (thumb: string) => {
+      if (settled) return;
+      settled = true;
+      URL.revokeObjectURL(objectUrl);
+      video.remove();
+      resolve(thumb);
+    };
+
+    const timer = window.setTimeout(() => finish(''), 4000);
+    video.preload = 'metadata';
+    video.muted = true;
+    video.playsInline = true;
+    video.onloadeddata = () => {
+      try {
+        video.currentTime = Math.min(0.4, (video.duration || 1) / 3);
+      } catch {
+        window.clearTimeout(timer);
+        finish('');
+      }
+    };
+    video.onseeked = () => {
+      window.clearTimeout(timer);
+      try {
+        const vw = video.videoWidth || 480;
+        const vh = video.videoHeight || 640;
+        const maxDim = 640;
+        let width = vw;
+        let height = vh;
+        if (width > maxDim || height > maxDim) {
+          if (width > height) {
+            height = Math.round((height * maxDim) / width);
+            width = maxDim;
+          } else {
+            width = Math.round((width * maxDim) / height);
+            height = maxDim;
+          }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          finish('');
+          return;
+        }
+        ctx.drawImage(video, 0, 0, width, height);
+        let dataUrl = canvas.toDataURL('image/jpeg', 0.68);
+        if (dataUrl.length > 165000) {
+          dataUrl = canvas.toDataURL('image/jpeg', 0.45);
+        }
+        finish(dataUrl.length <= 175000 ? dataUrl : '');
+      } catch {
+        finish('');
+      }
+    };
+    video.onerror = () => {
+      window.clearTimeout(timer);
+      finish('');
+    };
+    video.src = objectUrl;
+  });
+}
+
 export function formatRelativeTime(ts?: { toMillis?: () => number; seconds?: number } | null): string {
   if (!ts) return 'Just now';
   const ms = ts.toMillis ? ts.toMillis() : (ts.seconds ?? 0) * 1000;

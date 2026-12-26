@@ -8,9 +8,12 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
+  Clock,
   CopyPlus,
+  Film,
   Grid2x2,
   Hash,
+  Image as ImageIcon,
   Infinity as InfinityIcon,
   LayoutGrid,
   Link2,
@@ -58,7 +61,7 @@ import {
 } from '../lib/audioCatalog';
 import { OperationType, db, handleFirestoreError, storage } from '../lib/firebase';
 import { ref, uploadBytesResumable, getDownloadURL } from 'firebase/storage';
-import { compressImageFile, extractHashtags } from '../lib/media';
+import { compressImageFile, extractHashtags, extractVideoThumbnail, isVideoMedia } from '../lib/media';
 import type { CustomAudioTrack, NavRoute, Reel } from '../lib/types';
 
 type CreatorMode = 'post' | 'story' | 'reel' | 'live';
@@ -130,11 +133,14 @@ export function ComposerModal({
   const [editingDraftId, setEditingDraftId] = useState<string | null>(null);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [activeMediaType, setActiveMediaType] = useState<'image' | 'video'>('image');
+  const [durationSeconds, setDurationSeconds] = useState<number>(initialMode === 'story' ? 15 : 30);
 
   // Gallery picker UI state
-  const [uploadedLibrary, setUploadedLibrary] = useState<string[]>([]);
+  const [uploadedLibrary, setUploadedLibrary] = useState<
+    Array<{ url: string; mediaType: 'image' | 'video'; coverUrl?: string }>
+  >([]);
   const [multiSelect, setMultiSelect] = useState(false);
-  const [galleryFilter, setGalleryFilter] = useState<'recents' | 'studio' | 'uploads'>('recents');
+  const [galleryFilter, setGalleryFilter] = useState<'recents' | 'photos' | 'videos' | 'studio'>('recents');
   const [showDraftsSheet, setShowDraftsSheet] = useState(false);
   const [showTemplatesSheet, setShowTemplatesSheet] = useState(false);
   const [drafts, setDrafts] = useState<Reel[]>([]);
@@ -147,13 +153,15 @@ export function ComposerModal({
   const [boomerangMode, setBoomerangMode] = useState(false);
   const [layoutMode, setLayoutMode] = useState(false);
   const [toolsExpanded, setToolsExpanded] = useState(false);
-  const [storyType, setStoryType] = useState<'text' | 'photo' | 'poll'>('photo');
+  const [storyType, setStoryType] = useState<'text' | 'photo' | 'video' | 'poll'>('photo');
   const [storyBg, setStoryBg] = useState<'obsidian' | 'gold' | 'charcoal' | 'velvet'>('obsidian');
   const [closeFriendsOnly, setCloseFriendsOnly] = useState(false);
   const [selectedFilter, setSelectedFilter] = useState(FILTER_PRESETS[0]);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const videoInputRef = useRef<HTMLInputElement | null>(null);
   const coverInputRef = useRef<HTMLInputElement | null>(null);
 
   // Details UI toggles
@@ -167,6 +175,9 @@ export function ComposerModal({
   const [audioSearch, setAudioSearch] = useState('');
   const [audioTab, setAudioTab] = useState<'for_you' | 'trending' | 'saved' | 'original'>('for_you');
   const [selectedAudio, setSelectedAudio] = useState<string>('Obsidian Pulse · STARKAR Sound Lab');
+  const [selectedAudioTrackObj, setSelectedAudioTrackObj] = useState<AudioTrackItem | null>(
+    STARKAR_AUDIO_CATALOG[0],
+  );
   const [customAudioInput, setCustomAudioInput] = useState('');
   const [playingTrackId, setPlayingTrackId] = useState<string | null>(null);
   const [customTracks, setCustomTracks] = useState<AudioTrackItem[]>([]);
@@ -295,9 +306,15 @@ export function ComposerModal({
   }, [audioSearch, audioTab, savedAudioIds, customTracks]);
 
   const galleryItems = useMemo(() => {
-    if (galleryFilter === 'studio') return STUDIO_FRAMES.map((f) => f.url);
-    if (galleryFilter === 'uploads') return uploadedLibrary;
-    return [...uploadedLibrary, ...STUDIO_FRAMES.map((f) => f.url)];
+    const studioItems = STUDIO_FRAMES.map((f) => ({
+      url: f.url,
+      mediaType: 'image' as const,
+      coverUrl: f.url,
+    }));
+    if (galleryFilter === 'studio') return studioItems;
+    if (galleryFilter === 'videos') return uploadedLibrary.filter((i) => i.mediaType === 'video');
+    if (galleryFilter === 'photos') return [...uploadedLibrary.filter((i) => i.mediaType === 'image'), ...studioItems];
+    return [...uploadedLibrary, ...studioItems];
   }, [galleryFilter, uploadedLibrary]);
 
   if (!profile) return null;
@@ -312,11 +329,13 @@ export function ComposerModal({
     setMode(next);
     setEditingDraftId(null);
     if (next === 'story') {
+      setDurationSeconds(15);
       setStep('camera');
       setStoryType('photo');
     } else if (next === 'live') {
       setStep('camera');
     } else {
+      if (next === 'reel') setDurationSeconds(30);
       setStep('gallery');
     }
   };
@@ -328,19 +347,24 @@ export function ComposerModal({
     setError('');
     try {
       const firstFile = files[0];
-      if (firstFile.type.startsWith('video/')) {
+      const looksVideo =
+        firstFile.type.startsWith('video/') ||
+        /\.(mp4|mov|webm|m4v|mkv|avi)$/i.test(firstFile.name);
+      if (looksVideo) {
         if (firstFile.size > 50 * 1024 * 1024) {
           setError('Video size must be under 50MB.');
           return;
         }
         setUploadProgress(0);
         setActiveMediaType('video');
-        const fileRef = ref(storage, `reels/${Date.now()}_${firstFile.name}`);
+        const thumbPromise = extractVideoThumbnail(firstFile);
+        const safeName = firstFile.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+        const fileRef = ref(storage, `reels/${Date.now()}_${safeName}`);
         const uploadTask = uploadBytesResumable(fileRef, firstFile);
         uploadTask.on(
           'state_changed',
           (snapshot) => {
-            const p = (snapshot.bytesTransferred / snapshot.totalBytes) * 100;
+            const p = (snapshot.bytesTransferred / Math.max(1, snapshot.totalBytes)) * 100;
             setUploadProgress(Math.round(p));
           },
           (err) => {
@@ -350,21 +374,32 @@ export function ComposerModal({
           },
           async () => {
             try {
-              const downloadUrl = await getDownloadURL(uploadTask.snapshot.ref);
+              const [downloadUrl, thumbUrl] = await Promise.all([
+                getDownloadURL(uploadTask.snapshot.ref),
+                thumbPromise,
+              ]);
+              const resolvedCover = thumbUrl || ASSETS.reelNightlife;
+              setUploadedLibrary((prev) =>
+                [{ url: downloadUrl, mediaType: 'video' as const, coverUrl: resolvedCover }, ...prev].slice(0, 24),
+              );
               setMediaUrls([downloadUrl]);
-              setCoverUrl(downloadUrl);
+              setCoverUrl(resolvedCover);
+              if (mode === 'story') setStoryType('video');
               setUploadProgress(null);
               setStep('details');
             } catch {
               setUploadProgress(null);
               setError('Could not get video URL.');
             }
-          }
+          },
         );
       } else {
         setActiveMediaType('image');
         const results = await Promise.all(files.map((f) => compressImageFile(f, 920, 0.72)));
-        setUploadedLibrary((prev) => [...results, ...prev].slice(0, 24));
+        setUploadedLibrary((prev) => [
+          ...results.map((url) => ({ url, mediaType: 'image' as const, coverUrl: url })),
+          ...prev,
+        ].slice(0, 24));
         if (mode === 'post') {
           setMediaUrls((prev) => (multiSelect ? [...prev, ...results].slice(0, 4) : results.slice(0, 4)));
         } else {
@@ -402,7 +437,8 @@ export function ComposerModal({
       if (ctx) {
         ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
         const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
-        setUploadedLibrary((prev) => [dataUrl, ...prev].slice(0, 24));
+        setUploadedLibrary((prev) => [{ url: dataUrl, mediaType: 'image' as const, coverUrl: dataUrl }, ...prev].slice(0, 24));
+        setActiveMediaType('image');
         setMediaUrls([dataUrl]);
         setCoverUrl(dataUrl);
         setStep('details');
@@ -413,26 +449,45 @@ export function ComposerModal({
     fileInputRef.current?.click();
   };
 
-  const handleSelectGalleryImage = (url: string) => {
-    if (multiSelect && mode === 'post') {
+  const handleSelectGalleryItem = (item: { url: string; mediaType: 'image' | 'video'; coverUrl?: string }) => {
+    if (multiSelect && mode === 'post' && item.mediaType === 'image') {
+      setActiveMediaType('image');
       setMediaUrls((prev) =>
-        prev.includes(url) ? prev.filter((item) => item !== url) : [...prev, url].slice(0, 4),
+        prev.includes(item.url) ? prev.filter((x) => x !== item.url) : [...prev, item.url].slice(0, 4),
       );
       return;
     }
-    setMediaUrls([url]);
-    setCoverUrl(url);
-    if (mode === 'story') setStoryType('photo');
+    setActiveMediaType(item.mediaType);
+    setMediaUrls([item.url]);
+    setCoverUrl(item.coverUrl || item.url);
+    if (mode === 'story') setStoryType(item.mediaType === 'video' ? 'video' : 'photo');
     setStep('details');
   };
 
   const handleLoadDraft = (draft: Reel) => {
     setMode('reel');
     setEditingDraftId(draft.id);
+    setActiveMediaType(draft.mediaType || (isVideoMedia(draft.mediaUrl) ? 'video' : 'image'));
     setMediaUrls([draft.mediaUrl]);
     setCoverUrl(draft.coverUrl || draft.mediaUrl);
     setCaption(draft.caption || '');
+    setDurationSeconds(draft.durationSeconds || 30);
     setSelectedAudio(draft.audioTrack || 'Obsidian Pulse · STARKAR Sound Lab');
+    setSelectedAudioTrackObj(
+      draft.audioTrackId || draft.audioUrl
+        ? {
+            id: draft.audioTrackId || 'custom',
+            title: (draft.audioTrack || 'Custom Audio').split(' · ')[0],
+            artist: (draft.audioTrack || 'Creator').split(' · ')[1] || 'Creator',
+            duration: '1:30',
+            category: 'for_you',
+            coverGradient: 'from-[#18181D] via-[#5A4519] to-[#C9A24B]',
+            bpm: 110,
+            noteFreq: 220,
+            audioUrl: draft.audioUrl,
+          }
+        : STARKAR_AUDIO_CATALOG[0],
+    );
     setLocation(draft.location || '');
     setTaggedPeople(draft.taggedPeople || '');
     setPollQuestion(draft.pollQuestion || '');
@@ -460,6 +515,7 @@ export function ComposerModal({
 
   const handleSelectTrack = (track: AudioTrackItem) => {
     setSelectedAudio(`${track.title} · ${track.artist}`);
+    setSelectedAudioTrackObj(track);
     setPlayingTrackId(track.id);
     playTrackPreview(track);
     flashNotice(`Audio selected: ${track.title}`);
@@ -495,10 +551,16 @@ export function ComposerModal({
     try {
       if (mode === 'post') {
         if (!caption.trim() && mediaUrls.length === 0) {
-          throw new Error('Add a caption or select a photo before publishing.');
+          throw new Error('Add a caption or select a photo/video before publishing.');
         }
         const postType =
-          mediaUrls.length > 1 ? 'carousel' : mediaUrls.length === 1 ? 'photo' : 'text';
+          activeMediaType === 'video'
+            ? 'video'
+            : mediaUrls.length > 1
+              ? 'carousel'
+              : mediaUrls.length === 1
+                ? 'photo'
+                : 'text';
         await addDoc(collection(db, 'posts'), {
           authorId: profile.uid,
           authorUsername: profile.username,
@@ -527,10 +589,15 @@ export function ComposerModal({
         });
       } else if (mode === 'reel') {
         const activeMedia = mediaUrls[0] || ASSETS.reelNightlife;
+        const resolvedCover =
+          coverUrl && !isVideoMedia(coverUrl) ? coverUrl : isVideoMedia(activeMedia) ? ASSETS.reelNightlife : activeMedia;
         const payload = {
           caption: caption.trim().slice(0, 1000),
-          coverUrl: (coverUrl || activeMedia).slice(0, 180000),
+          coverUrl: resolvedCover.slice(0, 180000),
           audioTrack: selectedAudio.trim().slice(0, 100),
+          audioUrl: (selectedAudioTrackObj?.audioUrl || '').slice(0, 200000),
+          audioTrackId: (selectedAudioTrackObj?.id || '').slice(0, 128),
+          durationSeconds: Math.min(60, Math.max(5, Number(durationSeconds) || 30)),
           location: location.trim().slice(0, 80),
           taggedPeople: taggedPeople.trim().slice(0, 200),
           pollQuestion: pollQuestion.trim().slice(0, 140),
@@ -573,19 +640,30 @@ export function ComposerModal({
         }
       } else if (mode === 'story') {
         const expires = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+        const finalStoryType =
+          storyType === 'text'
+            ? 'text'
+            : storyType === 'poll'
+              ? 'poll'
+              : activeMediaType === 'video'
+                ? 'video'
+                : 'photo';
         await addDoc(collection(db, 'stories'), {
           authorId: profile.uid,
           authorUsername: profile.username,
           authorDisplayName: profile.displayName,
           authorAvatarUrl: profile.avatarUrl || '',
           authorIsGoldenStar: Boolean(profile.isGoldenStar),
-          storyType,
+          storyType: finalStoryType,
           textContent: caption.trim().slice(0, 280),
-          mediaUrl: storyType === 'text' ? '' : mediaUrls[0] || '',
+          mediaUrl: finalStoryType === 'text' ? '' : mediaUrls[0] || '',
+          audioTrack: selectedAudio.trim().slice(0, 100),
+          audioUrl: (selectedAudioTrackObj?.audioUrl || '').slice(0, 200000),
+          durationSeconds: Math.min(40, Math.max(5, Number(durationSeconds) || 15)),
           bgTheme: storyBg,
-          pollQuestion: storyType === 'poll' ? pollQuestion.trim().slice(0, 140) : '',
+          pollQuestion: finalStoryType === 'poll' ? pollQuestion.trim().slice(0, 140) : '',
           pollOptions:
-            storyType === 'poll'
+            finalStoryType === 'poll'
               ? [
                   { label: pollOptA.trim() || 'Yes', votes: 0 },
                   { label: pollOptB.trim() || 'No', votes: 0 },
@@ -649,6 +727,21 @@ export function ComposerModal({
         className="hidden"
       />
       <input
+        ref={photoInputRef}
+        type="file"
+        accept="image/*"
+        multiple={mode === 'post'}
+        onChange={handleFileChange}
+        className="hidden"
+      />
+      <input
+        ref={videoInputRef}
+        type="file"
+        accept="video/*"
+        onChange={handleFileChange}
+        className="hidden"
+      />
+      <input
         ref={coverInputRef}
         type="file"
         accept="image/*"
@@ -672,7 +765,7 @@ export function ComposerModal({
         )}
 
         {/* ═══════════════════════════════════════════════════ */}
-        {/* STEP 1: GALLERY PICKER (Screenshot 7: New reel)     */}
+        {/* STEP 1: GALLERY PICKER (Photo + Video + Studio)     */}
         {/* ═══════════════════════════════════════════════════ */}
         {step === 'gallery' && (
           <div className="flex flex-col h-full bg-[#09090B] text-white">
@@ -702,65 +795,80 @@ export function ComposerModal({
               </button>
             </div>
 
-            {/* Drafts & Templates Chips (Screenshot 7) */}
-            <div className="flex items-center gap-2.5 px-4 pb-3">
+            {/* Direct Photo & Video Upload Buttons + Drafts & Templates */}
+            <div className="grid grid-cols-2 gap-2 px-4 pb-2.5">
+              <button
+                type="button"
+                onClick={() => photoInputRef.current?.click()}
+                className="h-10 rounded-xl bg-[#1A1B20] border border-white/15 hover:border-[#C9A24B] text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+              >
+                <ImageIcon className="w-4 h-4 text-[#E7C97A]" />
+                Choose Photo
+              </button>
+              <button
+                type="button"
+                onClick={() => videoInputRef.current?.click()}
+                className="h-10 rounded-xl gold-gradient-bg text-[#09090B] text-xs font-semibold inline-flex items-center justify-center gap-2 hover:opacity-95 transition-opacity"
+              >
+                <Film className="w-4 h-4" />
+                Choose Video
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2 px-4 pb-3 overflow-x-auto no-scrollbar">
               <button
                 type="button"
                 onClick={() => setShowDraftsSheet(true)}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#1A1B20] border border-white/10 text-xs font-medium hover:bg-[#23242B]"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#1A1B20] border border-white/10 text-xs font-medium hover:bg-[#23242B] shrink-0"
               >
-                <LayoutGrid className="w-4 h-4 text-[#E7C97A]" />
+                <LayoutGrid className="w-3.5 h-3.5 text-[#E7C97A]" />
                 <span className="tabular-nums">Drafts · {drafts.length}</span>
               </button>
               <button
                 type="button"
                 onClick={() => setShowTemplatesSheet(true)}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#1A1B20] border border-white/10 text-xs font-medium hover:bg-[#23242B]"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#1A1B20] border border-white/10 text-xs font-medium hover:bg-[#23242B] shrink-0"
               >
-                <CopyPlus className="w-4 h-4 text-[#E7C97A]" />
+                <CopyPlus className="w-3.5 h-3.5 text-[#E7C97A]" />
                 <span>Templates</span>
               </button>
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="ml-auto px-3 py-2 rounded-xl bg-[#C9A24B] text-[#09090B] text-xs font-semibold"
-              >
-                Upload
-              </button>
+              {mode === 'post' && (
+                <button
+                  type="button"
+                  onClick={() => setMultiSelect((prev) => !prev)}
+                  className={`ml-auto inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors shrink-0 ${
+                    multiSelect
+                      ? 'bg-white text-[#09090B] border-white'
+                      : 'bg-[#1A1B20] text-white border-white/15'
+                  }`}
+                >
+                  <Square className="w-3.5 h-3.5" />
+                  Select
+                </button>
+              )}
             </div>
 
-            {/* Recents Dropdown & Select Toggle */}
-            <div className="flex items-center justify-between px-4 pb-2.5">
-              <button
-                type="button"
-                onClick={() =>
-                  setGalleryFilter((prev) =>
-                    prev === 'recents' ? 'studio' : prev === 'studio' ? 'uploads' : 'recents',
-                  )
-                }
-                className="inline-flex items-center gap-1 text-sm font-semibold"
-              >
-                <span>
-                  {galleryFilter === 'recents'
-                    ? 'Recents'
-                    : galleryFilter === 'studio'
-                    ? 'Studio frames'
-                    : 'Your uploads'}
-                </span>
-                <ChevronDown className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setMultiSelect((prev) => !prev)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border transition-colors ${
-                  multiSelect
-                    ? 'bg-white text-[#09090B] border-white'
-                    : 'bg-[#1A1B20] text-white border-white/15'
-                }`}
-              >
-                <Square className="w-3.5 h-3.5" />
-                Select
-              </button>
+            {/* Gallery Filter Bar: All | Photos | Videos | Studio */}
+            <div className="flex items-center gap-1.5 px-4 pb-2.5 overflow-x-auto no-scrollbar">
+              {([
+                { id: 'recents', label: 'All Media' },
+                { id: 'photos', label: 'Photos' },
+                { id: 'videos', label: 'Videos' },
+                { id: 'studio', label: 'Studio' },
+              ] as const).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setGalleryFilter(tab.id)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors ${
+                    galleryFilter === tab.id
+                      ? 'bg-white text-[#09090B]'
+                      : 'bg-[#1A1B20] text-neutral-300 hover:bg-[#24262E]'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
             </div>
 
             {/* 3-Column Grid (First tile = Camera!) */}
@@ -775,21 +883,26 @@ export function ComposerModal({
                   <span className="text-[11px] text-neutral-400">Camera</span>
                 </button>
 
-                {galleryItems.map((url, idx) => {
-                  const selectedIdx = mediaUrls.indexOf(url);
+                {galleryItems.map((item, idx) => {
+                  const selectedIdx = mediaUrls.indexOf(item.url);
                   return (
                     <button
-                      key={`${idx}-${url.slice(0, 18)}`}
+                      key={`${idx}-${item.url.slice(0, 18)}`}
                       type="button"
-                      onClick={() => handleSelectGalleryImage(url)}
+                      onClick={() => handleSelectGalleryItem(item)}
                       className="relative aspect-[3/4] overflow-hidden bg-neutral-900 group"
                     >
                       <img
-                        src={url}
+                        src={item.coverUrl || item.url}
                         alt={`Media frame ${idx + 1}`}
                         referrerPolicy="no-referrer"
                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                       />
+                      {item.mediaType === 'video' && (
+                        <span className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/75 text-[10px] font-semibold text-[#E7C97A] inline-flex items-center gap-1">
+                          <Play className="w-2.5 h-2.5 fill-[#E7C97A]" /> Video
+                        </span>
+                      )}
                       {multiSelect && (
                         <span
                           className={`absolute top-2 right-2 w-6 h-6 rounded-full border-2 flex items-center justify-center text-[11px] font-bold ${
@@ -806,9 +919,16 @@ export function ComposerModal({
                 })}
               </div>
 
-              {galleryFilter === 'uploads' && uploadedLibrary.length === 0 && (
-                <div className="py-12 text-center text-xs text-neutral-400">
-                  No uploaded photos yet. Tap Upload above to pick from your device.
+              {galleryFilter === 'videos' && galleryItems.length === 0 && (
+                <div className="py-12 px-6 text-center text-xs text-neutral-400 space-y-3">
+                  <p>No videos chosen yet. Tap Choose Video above to select a video from your device.</p>
+                  <button
+                    type="button"
+                    onClick={() => videoInputRef.current?.click()}
+                    className="px-4 py-2 rounded-xl gold-gradient-bg text-[#09090B] font-semibold"
+                  >
+                    Pick Video from Device
+                  </button>
                 </div>
               )}
             </div>
@@ -1114,7 +1234,7 @@ export function ComposerModal({
                   className="w-10 h-10 rounded-xl overflow-hidden border border-white/50 bg-[#1A1B20] shrink-0"
                 >
                   <img
-                    src={uploadedLibrary[0] || ASSETS.editorialArch}
+                    src={uploadedLibrary[0]?.coverUrl || uploadedLibrary[0]?.url || ASSETS.editorialArch}
                     alt="Gallery"
                     referrerPolicy="no-referrer"
                     className="w-full h-full object-cover"
@@ -1159,17 +1279,28 @@ export function ComposerModal({
             </div>
 
             <div className="flex-1 overflow-y-auto px-4 py-4 space-y-5 pb-28">
-              {/* Centered Vertical Preview Card (Screenshot 5) */}
+              {/* Centered Vertical Preview Card (Supports Video & Image) */}
               <div className="relative w-44 aspect-[9/14] mx-auto rounded-2xl overflow-hidden bg-neutral-900 border border-neutral-200 dark:border-neutral-800 shadow-lg">
-                <img
-                  src={coverUrl || mediaUrls[0] || ASSETS.reelNightlife}
-                  alt="Preview"
-                  referrerPolicy="no-referrer"
-                  className={`w-full h-full object-cover ${selectedFilter.css}`}
-                />
-                <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-black/30" />
-                <span className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded-full bg-black/65 backdrop-blur-sm text-[11px] font-medium text-white">
-                  Preview
+                {activeMediaType === 'video' && mediaUrls[0] ? (
+                  <video
+                    src={mediaUrls[0]}
+                    poster={coverUrl && !isVideoMedia(coverUrl) ? coverUrl : undefined}
+                    playsInline
+                    controls
+                    loop
+                    className={`w-full h-full object-cover ${selectedFilter.css}`}
+                  />
+                ) : (
+                  <img
+                    src={coverUrl || mediaUrls[0] || ASSETS.reelNightlife}
+                    alt="Preview"
+                    referrerPolicy="no-referrer"
+                    className={`w-full h-full object-cover ${selectedFilter.css}`}
+                  />
+                )}
+                <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-black/30 pointer-events-none" />
+                <span className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded-full bg-black/65 backdrop-blur-sm text-[11px] font-medium text-white pointer-events-none">
+                  {activeMediaType === 'video' ? 'Video Preview' : 'Preview'}
                 </span>
                 <button
                   type="button"
@@ -1306,6 +1437,42 @@ export function ComposerModal({
                     </div>
                     <ChevronRight className="w-4 h-4 text-neutral-400 shrink-0" />
                   </button>
+                )}
+
+                {/* Duration Selector (Story: 5-40s | Reel: 5s-1 min) */}
+                {(mode === 'story' || mode === 'reel') && (
+                  <div className="py-3.5 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2.5">
+                        <Clock className="w-5 h-5 text-[#C9A24B]" />
+                        <span className="text-sm font-medium">
+                          {mode === 'story' ? 'Story duration' : 'Reel duration'}
+                        </span>
+                      </div>
+                      <span className="text-xs font-semibold text-[#C9A24B] tabular-nums">
+                        {durationSeconds === 60 ? '1 min (60s)' : `${durationSeconds} sec`}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(mode === 'story'
+                        ? [5, 10, 15, 20, 25, 30, 40]
+                        : [5, 10, 15, 20, 25, 30, 40, 60]
+                      ).map((sec) => (
+                        <button
+                          key={sec}
+                          type="button"
+                          onClick={() => setDurationSeconds(sec)}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                            durationSeconds === sec
+                              ? 'bg-[#C9A24B] text-[#09090B] border-[#C9A24B]'
+                              : 'bg-neutral-50 dark:bg-[#18181D] border-neutral-200 dark:border-neutral-800 text-neutral-700 dark:text-neutral-300'
+                          }`}
+                        >
+                          {sec === 60 ? '1 min' : `${sec}s`}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                 )}
 
                 {/* Tag People */}
@@ -1627,6 +1794,7 @@ export function ComposerModal({
                       onClick={() => {
                         if (!customAudioInput.trim()) return;
                         setSelectedAudio(customAudioInput.trim());
+                        setSelectedAudioTrackObj(null);
                         setCustomAudioInput('');
                         setShowAudioSheet(false);
                       }}

@@ -48,8 +48,24 @@ service cloud.firestore {
       return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
     }
 
+    function isNullableOptionalString(data, field, maxLen) {
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isNullableOptionalBool(data, field) {
+      return !(field in data) || data[field] == null || data[field] is bool;
+    }
+
     function isBoundedStringList(data, field, maxSize) {
       return !(field in data) || (
+        data[field] is list
+        && data[field].size() <= maxSize
+        && (data[field].size() == 0 || data[field][0] is string)
+      );
+    }
+
+    function isNullableBoundedStringList(data, field, maxSize) {
+      return !(field in data) || data[field] == null || (
         data[field] is list
         && data[field].size() <= maxSize
         && (data[field].size() == 0 || data[field][0] is string)
@@ -132,119 +148,118 @@ service cloud.firestore {
 
     function isValidUserPrivateScalars(data) {
       return isValidId(data.uid)
-        && isOptionalString(data, 'email', 160)
-        && isOptionalString(data, 'phone', 30)
-        && isOptionalString(data, 'lockChatPinHash', 128)
-        && isOptionalString(data, 'appLockPinHash', 128)
-        && isOptionalString(data, 'avatarStyle', 40)
-        && isOptionalString(data, 'payoutQrUrl', 180000)
-        && isOptionalString(data, 'payoutUpiId', 100)
-        && isOptionalString(data, 'hiddenCommentWords', 400)
-        && isOptionalString(data, 'birthday', 20)
-        && isOptionalString(data, 'deletionRequestedAt', 40)
-        && isOptionalString(data, 'sleepStart', 10)
-        && isOptionalString(data, 'sleepEnd', 10)
-        && (!('createdAt' in data) || data.createdAt is timestamp || isOptionalString(data, 'createdAt', 40))
-        && (!('language' in data) || data.language in ['en', 'hi'])
-        && (!('theme' in data) || data.theme in ['dark', 'light'])
-        && (!('dailyTimeLimitMinutes' in data) || (data.dailyTimeLimitMinutes is number && data.dailyTimeLimitMinutes >= 0 && data.dailyTimeLimitMinutes <= 720))
-        && (!('breakReminderMinutes' in data) || (data.breakReminderMinutes is number && data.breakReminderMinutes >= 0 && data.breakReminderMinutes <= 180));
+        && isNullableOptionalString(data, 'email', 160)
+        && isNullableOptionalString(data, 'phone', 30)
+        && isNullableOptionalString(data, 'lockChatPinHash', 128)
+        && isNullableOptionalString(data, 'appLockPinHash', 128)
+        && isNullableOptionalString(data, 'avatarStyle', 40)
+        && isNullableOptionalString(data, 'payoutQrUrl', 180000)
+        && isNullableOptionalString(data, 'payoutUpiId', 100)
+        && isNullableOptionalString(data, 'hiddenCommentWords', 500)
+        && isNullableOptionalString(data, 'birthday', 20)
+        && isNullableOptionalString(data, 'deletionRequestedAt', 40)
+        && isNullableOptionalString(data, 'sleepStart', 10)
+        && isNullableOptionalString(data, 'sleepEnd', 10)
+        && (!('createdAt' in data) || data.createdAt == null || data.createdAt is timestamp || data.createdAt is number || isOptionalString(data, 'createdAt', 40))
+        && (!('language' in data) || data.language == null || data.language in ['en', 'hi'])
+        && (!('theme' in data) || data.theme == null || data.theme in ['dark', 'light'])
+        && (!('dailyTimeLimitMinutes' in data) || data.dailyTimeLimitMinutes == null || (data.dailyTimeLimitMinutes is number && data.dailyTimeLimitMinutes >= 0 && data.dailyTimeLimitMinutes <= 720))
+        && (!('breakReminderMinutes' in data) || data.breakReminderMinutes == null || (data.breakReminderMinutes is number && data.breakReminderMinutes >= 0 && data.breakReminderMinutes <= 180));
     }
 
     function isValidUserPrivateEnums(data) {
-      return (!('lastSeenPrivacy' in data) || data.lastSeenPrivacy in ['everyone', 'followers', 'nobody'])
-        && (!('mentionsPrivacy' in data) || data.mentionsPrivacy in ['everyone', 'followers', 'nobody'])
-        && (!('whoCanMessage' in data) || data.whoCanMessage in ['everyone', 'followers', 'nobody'])
-        && (!('whoCanAddToGroup' in data) || data.whoCanAddToGroup in ['everyone', 'followers', 'nobody'])
-        && (!('whoCanTag' in data) || data.whoCanTag in ['everyone', 'followers', 'nobody'])
-        && (!('sensitiveContentFilter' in data) || data.sensitiveContentFilter in ['less', 'standard', 'more'])
-        && (!('suggestedContentPref' in data) || data.suggestedContentPref in ['interested', 'standard', 'not_interested'])
-        && (!('cellularDataMode' in data) || data.cellularDataMode in ['default', 'less_data'])
-        && (!('textSizePref' in data) || data.textSizePref in ['small', 'normal', 'large'])
-        && (!('lastReadMap' in data) || (data.lastReadMap is map && data.lastReadMap.size() <= 100));
+      return (!('lastSeenPrivacy' in data) || data.lastSeenPrivacy == null || data.lastSeenPrivacy in ['everyone', 'followers', 'nobody'])
+        && (!('mentionsPrivacy' in data) || data.mentionsPrivacy == null || data.mentionsPrivacy in ['everyone', 'followers', 'nobody'])
+        && (!('whoCanMessage' in data) || data.whoCanMessage == null || data.whoCanMessage in ['everyone', 'followers', 'nobody'])
+        && (!('whoCanAddToGroup' in data) || data.whoCanAddToGroup == null || data.whoCanAddToGroup in ['everyone', 'followers', 'nobody'])
+        && (!('whoCanTag' in data) || data.whoCanTag == null || data.whoCanTag in ['everyone', 'followers', 'nobody'])
+        && (!('sensitiveContentFilter' in data) || data.sensitiveContentFilter == null || data.sensitiveContentFilter in ['less', 'standard', 'more'])
+        && (!('suggestedContentPref' in data) || data.suggestedContentPref == null || data.suggestedContentPref in ['interested', 'standard', 'not_interested'])
+        && (!('cellularDataMode' in data) || data.cellularDataMode == null || data.cellularDataMode in ['default', 'less_data'])
+        && (!('textSizePref' in data) || data.textSizePref == null || data.textSizePref in ['small', 'normal', 'large'])
+        && (!('lastReadMap' in data) || data.lastReadMap == null || (data.lastReadMap is map && data.lastReadMap.size() <= 300));
     }
 
     function isValidUserPrivateLists(data) {
-      return (!('savedReelFolders' in data) || (data.savedReelFolders is list && data.savedReelFolders.size() <= 15))
-        && (!('savedPaymentMethods' in data) || (data.savedPaymentMethods is list && data.savedPaymentMethods.size() <= 10))
-        && isBoundedStringList(data, 'adTopics', 30)
-        && isBoundedStringList(data, 'searchHistory', 50)
-        && isBoundedStringList(data, 'hideStoryFromIds', 200)
-        && isBoundedStringList(data, 'blockCommentsFromIds', 200)
-        && isBoundedStringList(data, 'blockedIds', 200)
-        && isBoundedStringList(data, 'restrictedIds', 200)
-        && isBoundedStringList(data, 'mutedIds', 200)
-        && isBoundedStringList(data, 'closeFriendsIds', 200)
-        && isBoundedStringList(data, 'savedPostIds', 300)
-        && isBoundedStringList(data, 'repostedPostIds', 300)
-        && isBoundedStringList(data, 'savedAudioIds', 100)
-        && isBoundedStringList(data, 'savedReelIds', 200)
-        && isBoundedStringList(data, 'repostedReelIds', 200)
-        && isBoundedStringList(data, 'watchedReelIds', 100);
+      return (!('savedReelFolders' in data) || data.savedReelFolders == null || (data.savedReelFolders is list && data.savedReelFolders.size() <= 15))
+        && (!('savedPaymentMethods' in data) || data.savedPaymentMethods == null || (data.savedPaymentMethods is list && data.savedPaymentMethods.size() <= 10))
+        && isNullableBoundedStringList(data, 'adTopics', 30)
+        && isNullableBoundedStringList(data, 'searchHistory', 50)
+        && isNullableBoundedStringList(data, 'hideStoryFromIds', 200)
+        && isNullableBoundedStringList(data, 'blockCommentsFromIds', 200)
+        && isNullableBoundedStringList(data, 'blockedIds', 200)
+        && isNullableBoundedStringList(data, 'restrictedIds', 200)
+        && isNullableBoundedStringList(data, 'mutedIds', 200)
+        && isNullableBoundedStringList(data, 'closeFriendsIds', 200)
+        && isNullableBoundedStringList(data, 'savedPostIds', 300)
+        && isNullableBoundedStringList(data, 'repostedPostIds', 300)
+        && isNullableBoundedStringList(data, 'savedAudioIds', 100)
+        && isNullableBoundedStringList(data, 'savedReelIds', 200)
+        && isNullableBoundedStringList(data, 'repostedReelIds', 200)
+        && isNullableBoundedStringList(data, 'watchedReelIds', 100);
     }
 
     function isValidUserPrivateBoolsA(data) {
-      return (!('readReceiptsEnabled' in data) || data.readReceiptsEnabled is bool)
-        && (!('twoFactorEnabled' in data) || data.twoFactorEnabled is bool)
-        && (!('savedLoginEnabled' in data) || data.savedLoginEnabled is bool)
-        && (!('passkeyEnabled' in data) || data.passkeyEnabled is bool)
-        && (!('loginAlertsEnabled' in data) || data.loginAlertsEnabled is bool)
-        && (!('offStarkarActivity' in data) || data.offStarkarActivity is bool)
-        && (!('personalizedAds' in data) || data.personalizedAds is bool)
-        && (!('accountDeactivated' in data) || data.accountDeactivated is bool)
-        && (!('crossShareStories' in data) || data.crossShareStories is bool)
-        && (!('crossShareReels' in data) || data.crossShareReels is bool)
-        && (!('crossSharePosts' in data) || data.crossSharePosts is bool)
-        && (!('syncProfilePic' in data) || data.syncProfilePic is bool)
-        && (!('syncMemories' in data) || data.syncMemories is bool)
-        && (!('syncMediaDevices' in data) || data.syncMediaDevices is bool)
-        && (!('crossFriendsDiscovery' in data) || data.crossFriendsDiscovery is bool)
-        && (!('permCamera' in data) || data.permCamera is bool)
-        && (!('permContacts' in data) || data.permContacts is bool)
-        && (!('permLocation' in data) || data.permLocation is bool)
-        && (!('permMicrophone' in data) || data.permMicrophone is bool)
-        && (!('permNotifications' in data) || data.permNotifications is bool)
-        && (!('permPhotos' in data) || data.permPhotos is bool);
+      return isNullableOptionalBool(data, 'readReceiptsEnabled')
+        && isNullableOptionalBool(data, 'twoFactorEnabled')
+        && isNullableOptionalBool(data, 'savedLoginEnabled')
+        && isNullableOptionalBool(data, 'passkeyEnabled')
+        && isNullableOptionalBool(data, 'loginAlertsEnabled')
+        && isNullableOptionalBool(data, 'offStarkarActivity')
+        && isNullableOptionalBool(data, 'personalizedAds')
+        && isNullableOptionalBool(data, 'accountDeactivated')
+        && isNullableOptionalBool(data, 'crossShareStories')
+        && isNullableOptionalBool(data, 'crossShareReels')
+        && isNullableOptionalBool(data, 'crossSharePosts')
+        && isNullableOptionalBool(data, 'syncProfilePic')
+        && isNullableOptionalBool(data, 'syncMemories')
+        && isNullableOptionalBool(data, 'syncMediaDevices')
+        && isNullableOptionalBool(data, 'crossFriendsDiscovery')
+        && isNullableOptionalBool(data, 'permCamera')
+        && isNullableOptionalBool(data, 'permContacts')
+        && isNullableOptionalBool(data, 'permLocation')
+        && isNullableOptionalBool(data, 'permMicrophone')
+        && isNullableOptionalBool(data, 'permNotifications')
+        && isNullableOptionalBool(data, 'permPhotos');
     }
 
     function isValidUserPrivateBoolsB(data) {
-      return (!('earlyAccessEnabled' in data) || data.earlyAccessEnabled is bool)
-        && (!('tabletModePref' in data) || data.tabletModePref is bool)
-        && (!('tvModePref' in data) || data.tvModePref is bool)
-        && (!('appLockEnabled' in data) || data.appLockEnabled is bool)
-        && (!('appLockBiometric' in data) || data.appLockBiometric is bool)
-        && (!('hideLikeCounts' in data) || data.hideLikeCounts is bool)
-        && (!('showActivityStatus' in data) || data.showActivityStatus is bool)
-        && (!('allowStoryReplies' in data) || data.allowStoryReplies is bool)
-        && (!('allowComments' in data) || data.allowComments is bool)
-        && (!('saveStoriesToArchive' in data) || data.saveStoriesToArchive is bool)
-        && (!('highQualityUploads' in data) || data.highQualityUploads is bool)
-        && (!('dataSaverMode' in data) || data.dataSaverMode is bool)
-        && (!('autoTranslateMessages' in data) || data.autoTranslateMessages is bool)
-        && (!('pushNotifications' in data) || data.pushNotifications is bool)
-        && (!('pauseAllNotifications' in data) || data.pauseAllNotifications is bool)
-        && (!('sleepModeEnabled' in data) || data.sleepModeEnabled is bool)
-        && (!('notifPosts' in data) || data.notifPosts is bool)
-        && (!('notifStories' in data) || data.notifStories is bool)
-        && (!('notifComments' in data) || data.notifComments is bool)
-        && (!('notifFollowers' in data) || data.notifFollowers is bool)
-        && (!('notifMessages' in data) || data.notifMessages is bool)
-        && (!('notifCalls' in data) || data.notifCalls is bool)
-        && (!('notifLiveReels' in data) || data.notifLiveReels is bool)
-        && (!('notifBirthdays' in data) || data.notifBirthdays is bool)
-        && (!('storySharingEnabled' in data) || data.storySharingEnabled is bool)
-        && (!('locationSharingEnabled' in data) || data.locationSharingEnabled is bool)
-        && (!('messageRequestsEnabled' in data) || data.messageRequestsEnabled is bool)
-        && (!('manualTagApproval' in data) || data.manualTagApproval is bool)
-        && (!('filterOffensiveComments' in data) || data.filterOffensiveComments is bool)
-        && (!('limitNonFollowers' in data) || data.limitNonFollowers is bool)
-        && (!('captionsEnabled' in data) || data.captionsEnabled is bool)
-        && (!('saveOriginalPhotos' in data) || data.saveOriginalPhotos is bool);
+      return isNullableOptionalBool(data, 'earlyAccessEnabled')
+        && isNullableOptionalBool(data, 'tabletModePref')
+        && isNullableOptionalBool(data, 'tvModePref')
+        && isNullableOptionalBool(data, 'appLockEnabled')
+        && isNullableOptionalBool(data, 'appLockBiometric')
+        && isNullableOptionalBool(data, 'hideLikeCounts')
+        && isNullableOptionalBool(data, 'showActivityStatus')
+        && isNullableOptionalBool(data, 'allowStoryReplies')
+        && isNullableOptionalBool(data, 'allowComments')
+        && isNullableOptionalBool(data, 'saveStoriesToArchive')
+        && isNullableOptionalBool(data, 'highQualityUploads')
+        && isNullableOptionalBool(data, 'dataSaverMode')
+        && isNullableOptionalBool(data, 'autoTranslateMessages')
+        && isNullableOptionalBool(data, 'pushNotifications')
+        && isNullableOptionalBool(data, 'pauseAllNotifications')
+        && isNullableOptionalBool(data, 'sleepModeEnabled')
+        && isNullableOptionalBool(data, 'notifPosts')
+        && isNullableOptionalBool(data, 'notifStories')
+        && isNullableOptionalBool(data, 'notifComments')
+        && isNullableOptionalBool(data, 'notifFollowers')
+        && isNullableOptionalBool(data, 'notifMessages')
+        && isNullableOptionalBool(data, 'notifCalls')
+        && isNullableOptionalBool(data, 'notifLiveReels')
+        && isNullableOptionalBool(data, 'notifBirthdays')
+        && isNullableOptionalBool(data, 'storySharingEnabled')
+        && isNullableOptionalBool(data, 'locationSharingEnabled')
+        && isNullableOptionalBool(data, 'messageRequestsEnabled')
+        && isNullableOptionalBool(data, 'manualTagApproval')
+        && isNullableOptionalBool(data, 'filterOffensiveComments')
+        && isNullableOptionalBool(data, 'limitNonFollowers')
+        && isNullableOptionalBool(data, 'captionsEnabled')
+        && isNullableOptionalBool(data, 'saveOriginalPhotos');
     }
 
     function isValidUserPrivate(data) {
-      return isValidUserPrivateKeys(data)
-        && isValidUserPrivateScalars(data)
+      return isValidUserPrivateScalars(data)
         && isValidUserPrivateEnums(data)
         && isValidUserPrivateLists(data)
         && isValidUserPrivateBoolsA(data)
@@ -348,6 +363,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'authorId', 'authorUsername', 'authorDisplayName', 'authorAvatarUrl',
           'authorIsGoldenStar', 'caption', 'mediaUrl', 'coverUrl', 'mediaType', 'audioTrack',
+          'audioUrl', 'audioTrackId', 'durationSeconds',
           'location', 'taggedPeople', 'pollQuestion', 'externalLink',
           'hashtags', 'likesCount', 'dislikesCount', 'commentsCount', 'sharesCount', 'viewsCount',
           'status', 'createdAt', 'updatedAt'
@@ -362,6 +378,9 @@ service cloud.firestore {
         && isOptionalString(data, 'coverUrl', 180000)
         && data.mediaType in ['image', 'video']
         && isOptionalString(data, 'audioTrack', 100)
+        && isOptionalString(data, 'audioUrl', 200000)
+        && isOptionalString(data, 'audioTrackId', 128)
+        && (!('durationSeconds' in data) || (data.durationSeconds is number && data.durationSeconds >= 1 && data.durationSeconds <= 60))
         && isOptionalString(data, 'location', 80)
         && isOptionalString(data, 'taggedPeople', 200)
         && isOptionalString(data, 'pollQuestion', 140)
@@ -382,7 +401,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'authorId', 'authorUsername', 'authorDisplayName', 'authorAvatarUrl',
-          'authorIsGoldenStar', 'storyType', 'textContent', 'mediaUrl', 'bgTheme',
+          'authorIsGoldenStar', 'storyType', 'textContent', 'mediaUrl',
+          'audioTrack', 'audioUrl', 'durationSeconds', 'bgTheme',
           'pollQuestion', 'pollOptions', 'closeFriendsOnly', 'viewersCount', 'likesCount',
           'expiresAt', 'createdAt'
         ])
@@ -391,9 +411,12 @@ service cloud.firestore {
         && data.authorDisplayName is string && data.authorDisplayName.size() <= 60
         && isOptionalString(data, 'authorAvatarUrl', 180000)
         && (!('authorIsGoldenStar' in data) || data.authorIsGoldenStar is bool)
-        && data.storyType in ['text', 'photo', 'poll', 'question']
+        && data.storyType in ['text', 'photo', 'video', 'poll', 'question']
         && isOptionalString(data, 'textContent', 280)
-        && isOptionalString(data, 'mediaUrl', 180000)
+        && isOptionalString(data, 'mediaUrl', 200000)
+        && isOptionalString(data, 'audioTrack', 100)
+        && isOptionalString(data, 'audioUrl', 200000)
+        && (!('durationSeconds' in data) || (data.durationSeconds is number && data.durationSeconds >= 1 && data.durationSeconds <= 60))
         && (!('bgTheme' in data) || data.bgTheme in ['obsidian', 'gold', 'charcoal', 'velvet'])
         && isOptionalString(data, 'pollQuestion', 140)
         && (!('pollOptions' in data) || (data.pollOptions is list && data.pollOptions.size() <= 4))
@@ -435,8 +458,8 @@ service cloud.firestore {
       return data.keys().hasAll(['senderId', 'senderName', 'isEncrypted', 'messageType', 'isDeleted', 'createdAt'])
         && data.keys().hasOnly([
           'senderId', 'senderName', 'text', 'ciphertext', 'iv', 'isEncrypted', 'messageType',
-          'replyToId', 'isDeleted', 'isEdited',
-          'sharedKind', 'sharedEntityId', 'sharedMediaUrl', 'sharedAuthorUsername', 'sharedCaption',
+          'replyToId', 'isDeleted', 'isEdited', 'hiddenForIds',
+          'sharedKind', 'sharedEntityId', 'sharedMediaUrl', 'sharedMediaType', 'sharedAuthorUsername', 'sharedCaption',
           'createdAt'
         ])
         && isValidId(data.senderId)
@@ -447,9 +470,11 @@ service cloud.firestore {
         && data.isEncrypted is bool
         && data.messageType in ['text', 'image', 'voice', 'document', 'call_event']
         && isOptionalString(data, 'replyToId', 128)
+        && isBoundedStringList(data, 'hiddenForIds', 50)
         && (!('sharedKind' in data) || data.sharedKind in ['reel', 'post'])
         && isOptionalString(data, 'sharedEntityId', 128)
         && isOptionalString(data, 'sharedMediaUrl', 200000)
+        && (!('sharedMediaType' in data) || data.sharedMediaType in ['image', 'video'])
         && isOptionalString(data, 'sharedAuthorUsername', 40)
         && isOptionalString(data, 'sharedCaption', 240)
         && data.isDeleted is bool
@@ -692,13 +717,41 @@ service cloud.firestore {
       allow list: if isAdmin();
       allow create: if isValidId(userId)
         && isOwner(userId)
+        && isValidUserPrivateKeys(incoming())
         && isValidUserPrivate(incoming())
         && incoming().uid == userId;
       allow update: if isValidId(userId)
         && (isOwner(userId) || isAdmin())
         && isValidUserPrivate(incoming())
         && incoming().uid == userId
-        && (!('uid' in existing()) || incoming().uid == existing().uid);
+        && (!('uid' in existing()) || incoming().uid == existing().uid)
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'uid', 'email', 'phone', 'lockChatPinHash', 'language', 'theme', 'createdAt',
+          'lastSeenPrivacy', 'readReceiptsEnabled', 'twoFactorEnabled',
+          'savedLoginEnabled', 'passkeyEnabled', 'crossShareStories', 'crossShareReels',
+          'crossSharePosts', 'syncProfilePic', 'syncMemories', 'syncMediaDevices',
+          'crossFriendsDiscovery', 'avatarStyle',
+          'blockedIds', 'restrictedIds', 'mutedIds', 'closeFriendsIds', 'savedPostIds', 'repostedPostIds',
+          'savedAudioIds', 'savedReelIds', 'repostedReelIds',
+          'permCamera', 'permContacts', 'permLocation', 'permMicrophone', 'permNotifications', 'permPhotos',
+          'dailyTimeLimitMinutes', 'earlyAccessEnabled', 'tabletModePref', 'tvModePref',
+          'watchedReelIds', 'savedReelFolders', 'appLockEnabled', 'appLockPinHash', 'appLockBiometric',
+          'payoutQrUrl', 'payoutUpiId', 'lastReadMap', 'hideLikeCounts', 'showActivityStatus',
+          'allowStoryReplies', 'allowComments', 'saveStoriesToArchive', 'highQualityUploads',
+          'dataSaverMode', 'sensitiveContentFilter', 'autoTranslateMessages', 'mentionsPrivacy',
+          'hiddenCommentWords',
+          'birthday', 'loginAlertsEnabled', 'offStarkarActivity', 'adTopics', 'personalizedAds',
+          'savedPaymentMethods', 'accountDeactivated', 'deletionRequestedAt',
+          'pushNotifications', 'pauseAllNotifications', 'sleepModeEnabled', 'sleepStart', 'sleepEnd',
+          'breakReminderMinutes', 'notifPosts', 'notifStories', 'notifComments', 'notifFollowers',
+          'notifMessages', 'notifCalls', 'notifLiveReels', 'notifBirthdays',
+          'hideStoryFromIds', 'storySharingEnabled', 'locationSharingEnabled',
+          'whoCanMessage', 'messageRequestsEnabled', 'whoCanAddToGroup', 'whoCanTag', 'manualTagApproval',
+          'blockCommentsFromIds', 'filterOffensiveComments', 'limitNonFollowers',
+          'suggestedContentPref', 'cellularDataMode', 'textSizePref', 'captionsEnabled',
+          'saveOriginalPhotos', 'searchHistory',
+          'updatedAt'
+        ]);
       allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
     }
 
@@ -813,7 +866,7 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'caption', 'audioTrack', 'hashtags', 'coverUrl', 'location', 'taggedPeople',
+            'caption', 'audioTrack', 'audioUrl', 'audioTrackId', 'durationSeconds', 'hashtags', 'coverUrl', 'location', 'taggedPeople',
             'pollQuestion', 'externalLink', 'status', 'updatedAt'
           ])) ||
         (incoming().authorId == existing().authorId
@@ -957,10 +1010,14 @@ service cloud.firestore {
           && (request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participantIds);
         allow update: if isValidId(conversationId) && isValidId(messageId) && isSignedIn()
           && isValidMessage(incoming())
-          && existing().senderId == request.auth.uid
           && incoming().senderId == existing().senderId
           && incoming().createdAt == existing().createdAt
-          && incoming().diff(existing()).affectedKeys().hasOnly(['text', 'ciphertext', 'iv', 'isDeleted', 'isEdited']);
+          && (
+            (existing().senderId == request.auth.uid
+              && incoming().diff(existing()).affectedKeys().hasOnly(['text', 'ciphertext', 'iv', 'isDeleted', 'isEdited', 'hiddenForIds'])) ||
+            ((request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participantIds)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['hiddenForIds']))
+          );
         allow delete: if isValidId(conversationId) && isValidId(messageId) && existing().senderId == request.auth.uid;
       }
     }

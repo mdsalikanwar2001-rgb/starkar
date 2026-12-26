@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Bookmark,
   Check,
   Download,
   Link2,
@@ -44,7 +45,9 @@ export interface SharePayload {
 interface ShareSheetModalProps {
   item: SharePayload;
   isReposted?: boolean;
+  isSaved?: boolean;
   onToggleRepost?: () => Promise<void> | void;
+  onToggleSave?: () => Promise<void> | void;
   onDownload?: () => Promise<void> | void;
   onShared?: (msg: string) => void;
   onClose: () => void;
@@ -53,7 +56,9 @@ interface ShareSheetModalProps {
 export function ShareSheetModal({
   item,
   isReposted = false,
+  isSaved = false,
   onToggleRepost,
+  onToggleSave,
   onDownload,
   onShared,
   onClose,
@@ -153,6 +158,7 @@ export function ShareSheetModal({
         sharedKind: item.kind,
         sharedEntityId: item.id,
         ...(safeMediaUrl ? { sharedMediaUrl: safeMediaUrl } : {}),
+        ...(item.mediaType ? { sharedMediaType: item.mediaType } : {}),
         sharedAuthorUsername: (item.authorUsername || 'creator').slice(0, 40),
         sharedCaption: (item.caption || '').trim().slice(0, 240),
       };
@@ -585,7 +591,31 @@ export function ShareSheetModal({
                 <span className="text-[11px] leading-tight text-center">Copy link</span>
               </button>
 
-              {/* 7. Download */}
+              {/* 7. Save / Bookmark */}
+              {onToggleSave && (
+                <button
+                  onClick={async () => {
+                    await onToggleSave();
+                    notify(isSaved ? 'Removed from saved' : 'Saved!');
+                  }}
+                  className="flex flex-col items-center gap-1.5 shrink-0 w-[68px]"
+                >
+                  <span
+                    className={`w-12 h-12 rounded-full flex items-center justify-center transition-colors ${
+                      isSaved
+                        ? 'bg-[#C9A24B] text-[#09090B]'
+                        : 'bg-neutral-100 dark:bg-[#1F1F25] text-neutral-900 dark:text-white hover:bg-neutral-200 dark:hover:bg-[#2A2A32]'
+                    }`}
+                  >
+                    <Bookmark className={`w-5 h-5 ${isSaved ? 'fill-[#09090B]' : ''}`} />
+                  </span>
+                  <span className="text-[11px] leading-tight text-center">
+                    {isSaved ? 'Saved' : 'Save'}
+                  </span>
+                </button>
+              )}
+
+              {/* 8. Download */}
               <button
                 onClick={handleDefaultDownload}
                 className="flex flex-col items-center gap-1.5 shrink-0 w-[68px]"

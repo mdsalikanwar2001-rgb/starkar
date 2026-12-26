@@ -187,3 +187,123 @@ export function playTonePreview(freq: number) {
     // Browser may block autoplay without gesture
   }
 }
+
+const synthUrlCache = new Map<string, string>();
+
+/**
+ * Generates a real playable PCM WAV Blob URL for built-in studio soundtracks
+ * so HTMLAudioElement can play them in sync with Reels & Stories at volume 1.0.
+ */
+export function createSynthTrackBlobUrl(freq = 220, bpm = 110): string {
+  const safeFreq = Math.max(110, Math.min(880, Number(freq) || 220));
+  const safeBpm = Math.max(60, Math.min(180, Number(bpm) || 110));
+  const cacheKey = `${safeFreq.toFixed(1)}_${safeBpm}`;
+  const existing = synthUrlCache.get(cacheKey);
+  if (existing) return existing;
+
+  const sampleRate = 22050;
+  const durationSec = 4;
+  const numSamples = sampleRate * durationSec;
+  const buffer = new ArrayBuffer(44 + numSamples * 2);
+  const view = new DataView(buffer);
+
+  const writeStr = (offset: number, str: string) => {
+    for (let i = 0; i < str.length; i++) {
+      view.setUint8(offset + i, str.charCodeAt(i));
+    }
+  };
+
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + numSamples * 2, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, 1, true); // Mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, numSamples * 2, true);
+
+  const beatFreq = safeBpm / 60;
+  const chordRatios = [1, 1.25, 1.5, 2];
+  for (let i = 0; i < numSamples; i++) {
+    const t = i / sampleRate;
+    const beatPhase = (t * beatFreq) % 1;
+    const pulse = 0.5 + 0.5 * Math.exp(-beatPhase * 4.5);
+    const noteIdx = Math.floor(t * beatFreq) % chordRatios.length;
+    const base = Math.sin(2 * Math.PI * safeFreq * t) * 0.45;
+    const fifth = Math.sin(2 * Math.PI * safeFreq * 1.5 * t) * 0.25;
+    const arp = Math.sin(2 * Math.PI * safeFreq * chordRatios[noteIdx] * t) * 0.3 * Math.exp(-beatPhase * 5);
+    const fade = Math.min(1, t * 20) * Math.min(1, (durationSec - t) * 20);
+    const sample = Math.max(-0.95, Math.min(0.95, (base + fifth + arp) * pulse * 0.45 * fade));
+    view.setInt16(44 + i * 2, Math.round(sample * 32767), true);
+  }
+
+  const blob = new Blob([buffer], { type: 'audio/wav' });
+  const url = URL.createObjectURL(blob);
+  synthUrlCache.set(cacheKey, url);
+  return url;
+}
+
+/**
+ * Deterministically synthesizes a playable studio WAV soundtrack for any custom
+ * or legacy song title that has no external MP3 URL, so audio never fails silently.
+ */
+export function createDeterministicTrackForLabel(label: string): string {
+  const clean = (label || 'STARKAR').trim();
+  let hash = 2166136261;
+  for (let i = 0; i < clean.length; i++) {
+    hash ^= clean.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const scaleFreqs = [196, 220, 246.94, 261.63, 293.66, 329.63, 392];
+  const bpms = [86, 94, 102, 110, 118, 124];
+  const freq = scaleFreqs[Math.abs(hash) % scaleFreqs.length];
+  const bpm = bpms[Math.abs(hash >> 4) % bpms.length];
+  return createSynthTrackBlobUrl(freq, bpm);
+}
+
+function normalizeAudioLabel(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[·•|—–-]+/g, ' ')
+    .replace(/\s+/g, ' ');
+}
+
+export function resolveCatalogTrack(
+  audioTrackId?: string,
+  audioTrackLabel?: string,
+  extraTracks: AudioTrackItem[] = [],
+): AudioTrackItem | null {
+  const all = [...extraTracks, ...STARKAR_AUDIO_CATALOG];
+  if (audioTrackId) {
+    const byId = all.find((t) => t.id === audioTrackId);
+    if (byId) return byId;
+  }
+  if (audioTrackLabel) {
+    const clean = audioTrackLabel.trim().toLowerCase();
+    const norm = normalizeAudioLabel(audioTrackLabel);
+    const byExact = all.find(
+      (t) =>
+        `${t.title} · ${t.artist}`.toLowerCase() === clean ||
+        normalizeAudioLabel(`${t.title} ${t.artist}`) === norm,
+    );
+    if (byExact) return byExact;
+    const byTitle = all.find((t) => {
+      const titleLower = t.title.trim().toLowerCase();
+      const titleNorm = normalizeAudioLabel(t.title);
+      return (
+        clean === titleLower ||
+        clean.startsWith(`${titleLower} `) ||
+        norm === titleNorm ||
+        (titleNorm.length >= 3 && norm.startsWith(titleNorm))
+      );
+    });
+    if (byTitle) return byTitle;
+  }
+  return null;
+}
