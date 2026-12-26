@@ -17,6 +17,7 @@ interface AdminSongPreviewBarProps {
   onTogglePlay: () => void;
   onError?: (msg: string) => void;
   compact?: boolean;
+  statusLabel?: string;
 }
 
 /**
@@ -30,6 +31,7 @@ export function AdminSongPreviewBar({
   onTogglePlay,
   onError,
   compact = false,
+  statusLabel,
 }: AdminSongPreviewBarProps) {
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -159,9 +161,16 @@ export function AdminSongPreviewBar({
         <div className="min-w-0 flex-1">
           <div className="flex items-center justify-between gap-2">
             <p className="text-xs font-semibold truncate">{title || 'Untitled Song Preview'}</p>
-            <span className="text-[11px] font-mono tabular-nums text-neutral-500 shrink-0">
-              {formatAudioTime(currentTime)} / {formatAudioTime(duration)}
-            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {statusLabel && (
+                <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                  {statusLabel}
+                </span>
+              )}
+              <span className="text-[11px] font-mono tabular-nums text-neutral-500">
+                {formatAudioTime(currentTime)} / {formatAudioTime(duration)}
+              </span>
+            </div>
           </div>
           <input
             type="range"

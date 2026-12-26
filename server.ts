@@ -149,6 +149,10 @@ app.post('/api/cloudinary/signature', requireAuth, (req: AuthRequest, res) => {
   }
 
   const { folder, resourceType } = parsed.data;
+  const requiresVideoEndpoint = folder === 'starkar/videos' || folder === 'starkar/audio';
+  if ((requiresVideoEndpoint && resourceType !== 'video') || (!requiresVideoEndpoint && resourceType !== 'image')) {
+    return res.status(400).json({ error: 'Invalid resource type for upload folder.' });
+  }
   const timestamp = Math.floor(Date.now() / 1000);
   // Enforce max resolution server-side on Cloudinary too
   const paramsToSign: Record<string, string | number> = {

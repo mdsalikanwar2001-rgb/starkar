@@ -335,23 +335,30 @@ function postToCloudinaryWithProgress(
     };
     xhr.onload = () => {
       if (xhr.status < 200 || xhr.status >= 300) {
-        reject(new Error(`Cloudinary upload failed (HTTP ${xhr.status}).`));
+        let reason = '';
+        try {
+          const parsedErr = JSON.parse(xhr.responseText) as { error?: { message?: string } };
+          reason = (parsedErr.error?.message || '').trim();
+        } catch {
+          // ignore non-JSON body
+        }
+        reject(new Error(reason ? `Upload Failed: ${reason}` : `Upload Failed (HTTP ${xhr.status}).`));
         return;
       }
       try {
         const parsed = JSON.parse(xhr.responseText) as { secure_url?: string };
         const url = (parsed.secure_url || '').trim();
         if (!url.startsWith('https://res.cloudinary.com/')) {
-          reject(new Error('Invalid Cloudinary response URL.'));
+          reject(new Error('Upload Failed: Invalid Cloudinary URL returned.'));
           return;
         }
         onProgress?.(100);
         resolve(url);
       } catch {
-        reject(new Error('Could not parse Cloudinary upload response.'));
+        reject(new Error('Upload Failed: Could not parse Cloudinary response.'));
       }
     };
-    xhr.onerror = () => reject(new Error('Network error while uploading to Cloudinary.'));
+    xhr.onerror = () => reject(new Error('Upload Failed: Network error while uploading to Cloudinary.'));
     xhr.send(form);
   });
 }

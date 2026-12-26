@@ -49,8 +49,7 @@ import { invalidateAudioTracksCache } from './ReelMediaPlayer';
 import { AdminSongPreviewBar } from './AdminSongPreviewBar';
 import { MigrationPanel } from './MigrationPanel';
 import { isDemoAudioTrack, isValidRemoteAudioUrl, stopAudioPreview } from '../lib/audioCatalog';
-import { uploadPhotoToCloudinary } from '../lib/cloudinary';
-import { uploadSongAudioToR2 } from '../lib/r2';
+import { uploadAudioToCloudinary, uploadPhotoToCloudinary } from '../lib/cloudinary';
 import { formatCompactNumber, formatRelativeTime } from '../lib/media';
 import type {
   AppSettings,
@@ -386,19 +385,15 @@ export function AdminDashboardView() {
   const [audioUploading, setAudioUploading] = useState(false);
   const [audioFileUploadFailed, setAudioFileUploadFailed] = useState(false);
   const [reuploadingSongId, setReuploadingSongId] = useState<string | null>(null);
-  const [localPreviewUrl, setLocalPreviewUrl] = useState('');
-  const [localPreviewName, setLocalPreviewName] = useState('');
+  const [selectedAudioFileName, setSelectedAudioFileName] = useState('');
   const [activePreviewId, setActivePreviewId] = useState<string | null>(null);
   const [audioFormError, setAudioFormError] = useState('');
 
   useEffect(() => {
     return () => {
-      if (localPreviewUrl && localPreviewUrl.startsWith('blob:')) {
-        URL.revokeObjectURL(localPreviewUrl);
-      }
       stopAudioPreview();
     };
-  }, [localPreviewUrl]);
+  }, []);
 
   const handleAudioFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -406,48 +401,52 @@ export function AdminDashboardView() {
     if (!file) return;
     setAudioFormError('');
     setAudioFileUploadFailed(false);
+    stopAudioPreview();
+    setActivePreviewId(null);
 
     if (file.size > 10 * 1024 * 1024) {
-      const msg = 'File 10MB se bada hai, please chhota MP3/M4A/WAV file select karein.';
+      const msg = 'Upload Failed: File 10MB se bada hai (MP3/M4A/WAV max 10MB).';
+      setAudioFileUploadFailed(true);
       setAudioFormError(msg);
       showNotice(msg);
       return;
     }
 
-    // Immediate local preview ONLY (never saved to database!)
-    if (localPreviewUrl && localPreviewUrl.startsWith('blob:')) {
-      URL.revokeObjectURL(localPreviewUrl);
-    }
-    const tempPreview = URL.createObjectURL(file);
-    setLocalPreviewUrl(tempPreview);
-    setLocalPreviewName(file.name);
+    setSelectedAudioFileName(file.name);
     if (!newTrackTitle.trim()) {
       setNewTrackTitle(file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').slice(0, 80));
     }
-    setActivePreviewId('__draft__');
+    setNewTrackAudioUrl('');
 
     try {
       setAudioUploading(true);
       setAudioUploadProgress(0);
-      const downloadUrl = await uploadSongAudioToR2(file, (pct) =>
+      const downloadUrl = await uploadAudioToCloudinary(file, (pct) =>
         setAudioUploadProgress(pct),
       );
-      if (!isValidRemoteAudioUrl(downloadUrl)) {
-        throw new Error('Song URL invalid');
+      if (!isValidRemoteAudioUrl(downloadUrl) || !downloadUrl.startsWith('https://res.cloudinary.com/')) {
+        throw new Error('Upload Failed');
       }
       setNewTrackAudioUrl(downloadUrl);
       setAudioFileUploadFailed(false);
       setAudioUploadProgress(null);
       setAudioUploading(false);
-      showNotice('Audio uploaded! Preview sun kar Publish karein.');
+      setActivePreviewId('__draft__');
+      showNotice('Saved to Cloudinary! Play karke check karein aur Publish karein.');
     } catch (error) {
-      console.error('Audio upload error:', error);
+      console.error('Cloudinary audio upload error:', error);
+      stopAudioPreview();
+      setActivePreviewId(null);
       setAudioUploadProgress(null);
       setAudioUploading(false);
       setAudioFileUploadFailed(true);
       setNewTrackAudioUrl('');
-      setAudioFormError('Upload Failed, Try Again');
-      showNotice('Upload Failed, Try Again');
+      const msg =
+        error instanceof Error && error.message.startsWith('Upload Failed')
+          ? error.message
+          : 'Upload Failed';
+      setAudioFormError(msg);
+      showNotice(msg);
     }
   };
 
@@ -492,9 +491,9 @@ export function AdminDashboardView() {
     }
     try {
       setReuploadingSongId(t.id);
-      const downloadUrl = await uploadSongAudioToR2(file);
-      if (!isValidRemoteAudioUrl(downloadUrl)) {
-        throw new Error('Upload Failed, Try Again');
+      const downloadUrl = await uploadAudioToCloudinary(file);
+      if (!isValidRemoteAudioUrl(downloadUrl) || !downloadUrl.startsWith('https://res.cloudinary.com/')) {
+        throw new Error('Upload Failed');
       }
       await updateDoc(doc(db, 'audio_tracks', t.id), {
         audioUrl: downloadUrl.slice(0, 2000),
@@ -506,10 +505,14 @@ export function AdminDashboardView() {
       );
       await writeAudit('audio.update', 'audio_track', t.id, `Re-uploaded audio file for "${t.title}"`);
       setActivePreviewId(t.id);
-      showNotice(`Audio updated for "${t.title}"! Tap Play to verify.`);
+      showNotice(`Saved "${t.title}" to Cloudinary! Tap Play to verify.`);
     } catch (err) {
       console.error('Song re-upload error:', err);
-      showNotice('Upload Failed, Try Again');
+      const msg =
+        err instanceof Error && err.message.startsWith('Upload Failed')
+          ? err.message
+          : 'Upload Failed';
+      showNotice(msg);
     } finally {
       setReuploadingSongId(null);
     }
@@ -527,8 +530,8 @@ export function AdminDashboardView() {
     const cleanAudioUrl = newTrackAudioUrl.trim();
     if (!cleanAudioUrl || !isValidRemoteAudioUrl(cleanAudioUrl)) {
       const msg = audioFileUploadFailed
-        ? 'Upload Failed, Try Again'
-        : 'Pehle audio file select karke upload karein (MP3, M4A, WAV).';
+        ? 'Upload Failed'
+        : 'Pehle audio file select karke Cloudinary me upload karein (MP3, M4A, WAV).';
       setAudioFormError(msg);
       showNotice(msg);
       return;
@@ -556,16 +559,12 @@ export function AdminDashboardView() {
     await writeAudit('audio.create', 'audio_track', id, `Added song "${payload.title}" by ${payload.artist}`);
     stopAudioPreview();
     setActivePreviewId(null);
-    if (localPreviewUrl && localPreviewUrl.startsWith('blob:')) {
-      URL.revokeObjectURL(localPreviewUrl);
-    }
-    setLocalPreviewUrl('');
-    setLocalPreviewName('');
+    setSelectedAudioFileName('');
     setAudioFileUploadFailed(false);
     setNewTrackTitle('');
     setNewTrackArtist('');
     setNewTrackAudioUrl('');
-    showNotice(`Song "${payload.title}" live in Reels & Stories Audio Picker!`);
+    showNotice(`Song "${payload.title}" Saved & live in Reels & Stories!`);
   };
 
   const handleDeleteAudioTrack = async (t: CustomAudioTrack) => {
@@ -1236,10 +1235,10 @@ export function AdminDashboardView() {
                 <Upload className="w-5 h-5 text-[#C9A24B]" />
                 <span className="text-xs font-semibold text-[#C9A24B]">
                   {audioUploading
-                    ? 'Uploading Audio File…'
-                    : localPreviewName
-                      ? `Change Audio File (${localPreviewName})`
-                      : 'Upload Audio File (MP3, M4A, WAV · max 10MB)'}
+                    ? 'Uploading to Cloudinary…'
+                    : selectedAudioFileName && newTrackAudioUrl.trim()
+                      ? `Change Audio File (${selectedAudioFileName})`
+                      : 'Upload Audio File to Cloudinary (MP3, M4A, WAV · max 10MB)'}
                 </span>
                 <span className="text-[11px] text-neutral-500">
                   Direct phone/computer se song file choose karein
@@ -1256,7 +1255,7 @@ export function AdminDashboardView() {
               {audioUploadProgress !== null && (
                 <div className="space-y-1">
                   <div className="flex items-center justify-between text-[11px] text-neutral-500">
-                    <span>Uploading…</span>
+                    <span>Uploading to Cloudinary…</span>
                     <span className="font-mono tabular-nums">{audioUploadProgress}%</span>
                   </div>
                   <div className="w-full bg-neutral-200 dark:bg-neutral-800 rounded-full h-1.5 overflow-hidden">
@@ -1266,21 +1265,22 @@ export function AdminDashboardView() {
               )}
             </div>
 
-            {/* Song Preview & Check Player — always visible in Admin Panel */}
+            {/* Song Preview & Check Player — plays real Cloudinary URL only */}
             <div className="space-y-1.5">
               <p className="text-[11px] font-medium text-neutral-500">
                 {newTrackAudioUrl.trim() && isValidRemoteAudioUrl(newTrackAudioUrl)
-                  ? 'Song Check Player (Upload Complete — Ready to Publish)'
+                  ? 'Song Check Player (Saved)'
                   : audioFileUploadFailed
-                    ? 'Local Preview Player (Upload Failed — Not Saved)'
-                    : localPreviewUrl
-                      ? 'Song Check Player (Preview)'
+                    ? 'Upload Failed'
+                    : audioUploading
+                      ? 'Uploading to Cloudinary…'
                       : 'Song Check Player'}
               </p>
-              {newTrackAudioUrl.trim() || localPreviewUrl ? (
+              {newTrackAudioUrl.trim() && isValidRemoteAudioUrl(newTrackAudioUrl) ? (
                 <AdminSongPreviewBar
-                  title={newTrackTitle.trim() || localPreviewName || 'Song Preview'}
-                  src={newTrackAudioUrl.trim() || localPreviewUrl}
+                  title={newTrackTitle.trim() || selectedAudioFileName || 'Song Preview'}
+                  src={newTrackAudioUrl.trim()}
+                  statusLabel="Saved"
                   isActive={activePreviewId === '__draft__'}
                   onTogglePlay={() =>
                     setActivePreviewId((cur) => (cur === '__draft__' ? null : '__draft__'))
@@ -1290,7 +1290,7 @@ export function AdminDashboardView() {
               ) : (
                 <div className="rounded-xl border border-dashed border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#18181D] p-3 text-[11px] text-neutral-500 flex items-center gap-2">
                   <Play className="w-3.5 h-3.5 text-[#C9A24B] shrink-0" />
-                  Upar se audio file upload karein, yahan Play karke check kar sakte hain.
+                  Upar se audio file upload karein, Cloudinary URL save hote hi yahan Play karke check kar sakte hain.
                 </div>
               )}
             </div>
@@ -1382,8 +1382,8 @@ export function AdminDashboardView() {
                               </label>
                             </div>
                           ) : (
-                            <p className="text-[10px] text-emerald-600 dark:text-emerald-400 mt-0.5">
-                              Audio uploaded &amp; ready to play
+                            <p className="text-[10px] text-emerald-600 dark:text-emerald-400 mt-0.5 font-medium">
+                              Saved · Ready to play
                             </p>
                           )}
                         </div>
@@ -1413,9 +1413,16 @@ export function AdminDashboardView() {
                         compact
                         title={t.title}
                         src={t.audioUrl || ''}
+                        statusLabel="Saved"
                         isActive={isThisPlaying}
                         onTogglePlay={() => setActivePreviewId(null)}
                       />
+                    )}
+                    {isThisPlaying && !hasValidUrl && (
+                      <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-[11px] text-red-500 flex items-center gap-1.5">
+                        <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                        <span>No Audio File — Upload Failed ya missing hai.</span>
+                      </div>
                     )}
                   </div>
                 );
